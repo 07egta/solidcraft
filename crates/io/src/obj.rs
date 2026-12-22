@@ -62,6 +62,10 @@ const MAX_TRIANGLES: usize = 20_000_000;
 
 /// Meshes of an OBJ file and what could not be read.
 pub fn read_obj(bytes: &[u8], default_name: &str) -> Result<(Vec<MeshObject>, Vec<String>)> {
+    // A file saved as "UTF-8 with BOM" (Windows Notepad) starts with the byte order mark, which
+    // is not whitespace: left in place it hid the first line, and every later face was off by one
+    // vertex.
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let text = String::from_utf8_lossy(bytes);
     let mut verts: Vec<Vec3> = Vec::new();
     // Objects: name, polygons as vertex indices into `verts`, and the fan diagonals
@@ -324,6 +328,18 @@ mod tests {
         let body = solidcraft_kernel::mesh_body_with_normals(&object.positions, &object.triangles, &object.corner_normals).unwrap();
         assert_eq!(body.triangle_mesh().unwrap().1, &[[0, 1, 2], [1, 0, 3]]);
         assert_eq!(body.triangle_corner_normals().unwrap(), &[object.corner_normals[0], object.corner_normals[2]]);
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_drop_the_first_vertex() {
+        // The fourth vertex is used by no face: without it a lost first vertex would be refused
+        // rather than silently read as the wrong triangle.
+        let src = "v 0 0 0\nv 10 0 0\nv 0 10 0\nv 99 99 99\nf 1 2 3\n";
+        let (plain, _) = read_obj(src.as_bytes(), "t").unwrap();
+        let (marked, warnings) = read_obj(format!("\u{feff}{src}").as_bytes(), "t").unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(marked[0].positions, plain[0].positions);
+        assert_eq!(marked[0].triangles, plain[0].triangles);
     }
 
     #[test]

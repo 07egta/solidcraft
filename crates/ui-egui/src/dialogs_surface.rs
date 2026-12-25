@@ -1,6 +1,7 @@
 //! Dialogs for the surface tools and face splitting (#19): Surface Extrude, Revolve, Sweep and
 //! Loft, Offset and Ruled Surface, Blend and Boundary Surface, Patch, Stitch, Thicken, Extend, Trim, Untrim,
-//! Fair Surface, Match Surface and Split Face. Each has a live preview and Edit Feature.
+//! Fair Surface, Rebuild Surface, Match Surface and Split Face. Each has a live preview and Edit
+//! Feature.
 
 use crate::dialogs::put;
 use crate::dialogs::tool_body::{ToolBody, render};
@@ -158,6 +159,8 @@ crate::dialog_descriptor::dialog_descriptors! {
             Helix(crate::dialogs_helix::HelixOpts),
             /// The solid's proposed wall pairs, the limit and the options (#11439).
             Midsurface(crate::dialogs_midsurface::MidOpts),
+            /// Faces refitted to a degree and a number of spans within a tolerance.
+            Rebuild(crate::dialogs_rebuild_surface::RebuildOpts),
             /// `rail_fit`: how the guide rails reshape the sections (an index into the sweep dialog's
             /// rail fits).
             Loft {
@@ -234,6 +237,7 @@ impl Surf {
             Surf::OffsetCurve(_) => "OFFSET CURVE",
             Surf::Helix(_) => "cmd.sketch.helix",
             Surf::Midsurface(_) => "MIDSURFACE",
+            Surf::Rebuild(_) => "cmd.surface_rebuild",
             Surf::Loft { .. } => "SURFACE LOFT",
             Surf::Blend { .. } => "BLEND SURFACE",
             Surf::Boundary { .. } => "BOUNDARY SURFACE",
@@ -582,6 +586,7 @@ fn inputs(k: &Surf) -> Vec<SelInput> {
         Surf::OffsetCurve(_) => crate::dialogs_offset_curve::inputs(),
         Surf::Helix(_) => crate::dialogs_helix::inputs(),
         Surf::Midsurface(_) => crate::dialogs_midsurface::inputs(),
+        Surf::Rebuild(_) => crate::dialogs_rebuild_surface::inputs(),
         Surf::Patch { .. } => {
             vec![
                 SelInput::new("Boundary", PROFILES | CURVES | EDGES, true).chains(),
@@ -640,6 +645,7 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
         }
         "sketch.helix" => Surf::Helix(crate::dialogs_helix::HelixOpts::new(crate::dialogs::length_default(&app.session, "5"))),
         "surface.midsurface" => Surf::Midsurface(crate::dialogs_midsurface::MidOpts::default()),
+        "surface.rebuild" => Surf::Rebuild(crate::dialogs_rebuild_surface::RebuildOpts::default()),
         "surface.blend" => Surf::Blend { continuity: [Continuity::G1; 2], bulge: [0.0, 0.0], stitch: false },
         "surface.boundary" => Surf::Boundary { continuity: Continuity::G1, join: false, curves: Vec::new() },
         "surface.patch" => Surf::Patch { continuity: Continuity::G0, edges: Vec::new() },
@@ -934,8 +940,9 @@ pub(crate) fn rows(
             }
         }
         Surf::RefinedWeld | Surf::Unstitch | Surf::ReverseNormal => {}
-        // Its rows ask the engine for the proposal: drawn by the dense dialog, which holds the app.
-        Surf::Midsurface(_) => {}
+        // Their rows ask the engine for the proposal, or read the model and the preview: drawn by
+        // the dense dialog, which holds the app.
+        Surf::Midsurface(_) | Surf::Rebuild(_) => {}
     }
     enter
 }
@@ -1837,6 +1844,7 @@ pub fn commands(app: &SolveApp, k: &Surf, inputs: &[SelInput], extra: &Map<Strin
         Surf::OffsetCurve(o) => crate::dialogs_offset_curve::command(app, o, inputs)?,
         Surf::Helix(o) => crate::dialogs_helix::command(app, o, inputs)?,
         Surf::Midsurface(o) => crate::dialogs_midsurface::command(o, inputs)?,
+        Surf::Rebuild(o) => crate::dialogs_rebuild_surface::command(o, inputs)?,
         Surf::SplitFace { direction, keep_direction } => {
             if extra.contains_key(SPLIT_MISSING_TARGET) {
                 return Err(tr!(app, "ui.split_face_missing_target").to_string());
@@ -1972,6 +1980,10 @@ pub fn for_feature(app: &SolveApp, kind: &FeatureKind, frame: &Mat, face_names: 
             // The thinnest wall has no box: the options keep it, for Find Pairs and for OK.
             let (o, ins) = crate::dialogs_midsurface::for_feature(kind)?;
             return Some((Kind::Surface(Surf::Midsurface(o)), ins, kept));
+        }
+        FeatureKind::SurfaceRebuild { .. } => {
+            let (o, ins) = crate::dialogs_rebuild_surface::for_feature(s, kind)?;
+            return Some((Kind::Surface(Surf::Rebuild(o)), ins, kept));
         }
         FeatureKind::SurfaceRevolve { sketch, profiles, curves, axis, angle, angle2, symmetric, .. } => {
             let (pick, stored) = match axis {

@@ -1255,8 +1255,12 @@ fn adopt_dialog(app: &mut SolveApp, mut prepared: solidcraft_engine::ComputedCom
         let offset = (id == crate::dialogs_offset_curve::COMMAND).then(|| crate::dialogs_offset_curve::status(&reply)).flatten();
         // The turns and pitch the helix made, which its end angle can round.
         let offset = offset.or_else(|| (id == crate::dialogs_helix::COMMAND).then(|| crate::dialogs_helix::status(&reply)).flatten());
+        // How far a rebuilt face moved at most: new, and on an edit's OK.
+        let rebuilt = matches!(d.kind, Kind::Surface(crate::dialogs_surface::Surf::Rebuild(_)))
+            .then(|| crate::dialogs_rebuild_surface::status(app, &reply))
+            .flatten();
         app.command_completed(&id, Ok(reply))?;
-        if let Some(why) = stop.or(offset) {
+        if let Some(why) = stop.or(offset).or(rebuilt) {
             app.set_status(why, false);
         }
     }
@@ -8820,6 +8824,8 @@ fn recall(app: &SolveApp, dialog: &mut Dialog) {
         // The Continuity row and Join come back; each curve's own continuity and strength were
         // kept on that dialog's picks, so a new one starts with its own (#24168 review).
         (
+        // The values applied last come back, rather than the new face's own net.
+        (Kind::Surface(crate::dialogs_surface::Surf::Rebuild(o)), _) => o.started = true,
             Kind::Surface(crate::dialogs_surface::Surf::Boundary { curves, .. }),
             Kind::Surface(crate::dialogs_surface::Surf::Boundary { curves: fresh, .. }),
         ) => curves.clone_from(fresh),

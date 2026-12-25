@@ -1883,6 +1883,16 @@ fn compute_whole_outcome(s: &Session, cmds: &[(String, Value)], colors: Colors, 
             "open_area_mm2": h.open_area, "band_width_mm": h.band_width,
         }));
     }
+    // So does a Rebuild Surface: its bounds come from the edited feature's own report.
+    if b.report.is_none()
+        && let Some((_, r)) = cmds
+            .iter()
+            .zip(&p.replies)
+            .find(|((c, q), _)| c == "timeline.redefine" && q.get("command").and_then(Value::as_str) == Some(crate::dialogs_rebuild_surface::COMMAND))
+        && let Some(edited) = r.get("feature").and_then(Value::as_u64).and_then(|id| p.after.net_edit_report(id))
+    {
+        b.report = Some(crate::dialogs_rebuild_surface::report(edited));
+    }
     b.evaluated = evaluated;
     b.plates = plates(&p.after, b.report.as_ref());
     b.members = crate::dialogs_frame::member_bodies(&p);
@@ -1900,7 +1910,7 @@ fn plates(after: &ModelState, report: Option<&Value>) -> Vec<(String, Arc<Mesh>)
 }
 
 /// The commands whose preview reply a dialog reports on ([`Built::report`]).
-const REPORTS: &[&str] = &["solid.tab_slot", "frame.end_plate.inspect", "solid.living_hinge"];
+const REPORTS: &[&str] = &["solid.tab_slot", "frame.end_plate.inspect", "solid.living_hinge", crate::dialogs_rebuild_surface::COMMAND];
 
 /// The reply a dialog reports on. An Endplate Connector's inspect reply also carries the ends
 /// its feature command (the first) left out.
@@ -3183,6 +3193,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The Rebuild Surface dialog shows how far the faces move at most from the preview's report,
+    /// new and in Edit Feature. The sheet is a clamped cubic of three spans extruded straight, so
+    /// three cubic spans hold it to roundoff, and one span, which can't, is refused at 0.001 mm.
+    #[test]
+    fn a_rebuild_surface_preview_reports_its_bound() {
+        let mut s = Session::default();
+        s.execute("sketch.create", &json!({"plane": "XY", "name": "Open"})).unwrap();
+        let made = s.execute("sketch.spline.fit_point", &json!({"points": [[0, 0], [10, 5], [20, 0], [30, 5]]})).unwrap();
+        s.execute("sketch.finish", &json!({})).unwrap();
+        let curve = made["created"]["curves"][0].clone();
+        s.execute("surface.extrude", &json!({"sketch": "Open", "curves": [curve], "distance": 10, "body_name": "Sheet"})).unwrap();
+        let params = |spans: u32| json!({"body": "Sheet", "faces": [[10, 5, 5]], "degree": {"u": 3, "v": 1}, "spans": {"u": spans, "v": 1}, "tolerance": "0.001 mm"});
+        let bound = |built: &Built| {
+            let faces = built.report.as_ref().and_then(|r| r["faces"].as_array()).cloned().unwrap_or_default();
+            assert_eq!(faces.len(), 1, "{:?}", built.report);
+            faces[0]["bound_mm"].as_f64().unwrap()
+        };
+        let built = compute(&s, &[("surface.rebuild".to_string(), params(3))], colors()).unwrap();
+        assert!(bound(&built) <= 1e-9, "{:?}", built.report);
+        let refused = compute(&s, &[("surface.rebuild".to_string(), params(1))], colors()).err().unwrap_or_default();
+        assert!(refused.contains("past_tolerance"), "{refused}");
+
+        let id = s.execute("surface.rebuild", &params(3)).unwrap()["feature"].as_u64().unwrap();
+        let cmd = ("timeline.redefine".to_string(), json!({"feature": id, "command": "surface.rebuild", "params": params(6)}));
+        let built = compute(&s, &[cmd], colors()).unwrap();
+        assert!(bound(&built) <= 1e-9, "{:?}", built.report);
     }
 
     /// The Living Hinge dialog's report lines read the preview's reply, new and in Edit Feature;

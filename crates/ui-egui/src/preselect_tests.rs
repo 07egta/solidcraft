@@ -3431,6 +3431,72 @@ fn match_surface_dialog_defaults_picks_and_edit_values() {
     assert_eq!(cmds[0].1, json!({"body":"Sheet", "faces":[], "target":"Target", "edges":[[5.0,0.0,0.0]], "order":"g3"}));
 }
 
+/// Rebuild Surface sends the faces of one body with the net asked for, and Edit Feature brings
+/// every stored value back.
+#[test]
+fn rebuild_surface_dialog_sends_its_net_and_reopens_its_values() {
+    use solidcraft_engine::doc::{BodyName, FacePick, FeatureKind, IDENTITY, NetContinuity, NetCounts};
+    let mut app = app_with(json!([{"command":"solid.box", "params":{"length":10,"width":10,"height":10,"body_name":"Block"}}]));
+    let top = Vec3::new(5.0, 5.0, 10.0);
+    let face = Sel::Face { body: "Block".into(), index: 0, point: top };
+    let mut d = start(&mut app, vec![face.clone()], "surface.rebuild");
+    assert_eq!(d.inputs.len(), 1);
+    assert_eq!(d.inputs[0].items, vec![face]);
+    let sent = |app: &SolveApp, d: &Dialog| apply_commands(app, d).unwrap().remove(0);
+    let (id, p) = sent(&app, &d);
+    assert_eq!(id, "surface.rebuild");
+    assert_eq!(
+        p,
+        json!({"body":"Block", "faces":[[5.0,5.0,10.0]], "degree":{"u":3,"v":3}, "spans":{"u":4,"v":4},
+               "tolerance":"0.05 mm", "continuity":"keep"})
+    );
+    d.inputs[0].items.push(Sel::Face { body: "Other".into(), index: 0, point: top });
+    assert_eq!(apply_commands(&app, &d).unwrap_err(), "The faces must be on one body: rebuild each body on its own.");
+    d.inputs[0].items.clear();
+    assert_eq!(apply_commands(&app, &d).unwrap_err(), "Select the faces to rebuild first.");
+
+    let mut feature = FeatureKind::SurfaceRebuild {
+        body: BodyName::from("Block"),
+        faces: vec![FacePick(top)],
+        degree: NetCounts { u: 5, v: 1 },
+        spans: NetCounts { u: 7, v: 2 },
+        tolerance: "0.2 mm".into(),
+        continuity: NetContinuity::G0,
+    };
+    let (kind, inputs, extra) = crate::dialogs_surface::for_feature(&app, &feature, &IDENTITY, &[]).unwrap();
+    let Kind::Surface(k) = kind else { panic!("expected a surface dialog") };
+    let cmds = crate::dialogs_surface::commands(&app, &k, &inputs, &extra).unwrap();
+    assert_eq!(
+        cmds[0].1,
+        json!({"body":"Block", "faces":[[5.0,5.0,10.0]], "degree":{"u":5,"v":1}, "spans":{"u":7,"v":2},
+               "tolerance":"0.2 mm", "continuity":"g0"})
+    );
+    // A saved face that is gone: no form that would drop it from the feature.
+    if let FeatureKind::SurfaceRebuild { faces, .. } = &mut feature {
+        faces.push(FacePick(Vec3::new(500.0, 0.0, 0.0)));
+    }
+    assert!(crate::dialogs_surface::for_feature(&app, &feature, &IDENTITY, &[]).is_none());
+}
+
+/// A Rebuild Surface tolerance is a length of the design: a bare value is in its unit, and a new
+/// dialog's own 0.05 mm shows in it.
+#[test]
+fn rebuild_surface_tolerance_is_a_length_in_the_design_unit() {
+    let mut app = app_with(json!([{"command":"solid.box", "params":{"length":10,"width":10,"height":10,"body_name":"Block"}}]));
+    app.session.execute("document.units", &json!({"units":"in"})).unwrap();
+    let face = Sel::Face { body: "Block".into(), index: 0, point: Vec3::new(5.0, 5.0, 10.0) };
+    let mut d = start(&mut app, vec![face], "surface.rebuild");
+    let mm = |app: &SolveApp, d: &Dialog| {
+        let p = apply_commands(app, d).unwrap().remove(0).1;
+        app.session.doc.eval(p["tolerance"].as_str().unwrap(), ValueKind::Length).unwrap()
+    };
+    assert!((mm(&app, &d) - 0.05).abs() < 1e-9);
+    let Kind::Surface(crate::dialogs_surface::Surf::Rebuild(o)) = &mut d.kind else { panic!("expected the Rebuild dialog") };
+    assert!(o.tolerance.ends_with(" in"), "{}", o.tolerance);
+    o.tolerance = "0.1".into();
+    assert!((mm(&app, &d) - 2.54).abs() < 1e-9);
+}
+
 /// A Fair tolerance is a length: a bare value follows the design unit on OK, like Stitch's.
 #[test]
 fn fair_surface_tolerance_is_a_length_in_the_design_unit() {

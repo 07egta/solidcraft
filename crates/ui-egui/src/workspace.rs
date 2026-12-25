@@ -3234,7 +3234,7 @@ mod tests {
                     "sketch.fit_curves_to_section",
                 ][..],
             ),
-            ("SURFACE", "EDIT", &["surface.trim", "surface.untrim", "surface.extend", "surface.stitch"][..]),
+            ("SURFACE", "EDIT", &["surface.trim", "surface.untrim", "surface.extend", "surface.stitch", "surface.rebuild"][..]),
         ] {
             for id in commands {
                 let command = solidcraft_engine_app::find_command(id).unwrap();

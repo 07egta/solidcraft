@@ -14,8 +14,8 @@ use solidcraft_kernel_api::record::{Plane, Seg2, Vec2};
 
 pub use solidcraft_kernel_api::curves::{BezierChain, CurveAt, CurveOrder, CurveRefused, CurveSample, EllipseArc, RimError};
 pub use solidcraft_kernel_api::record::curve_query::{
-    Crossing, CubicPiece, CubicStanding, CurvePoint, CurveRayPoint, EllipseClosest, EllipseTarget, FitSplineBounds, PlanarBsplineClosest, PlanePart,
-    PlaneSection,
+    Closing, Crossing, CubicPiece, CubicStanding, CurvePoint, CurveRayPoint, EllipseClosest, EllipseTarget, FitSplineBounds, PlanarBsplineClosest,
+    PlanePart, PlaneSection, RebuildAsk, RebuildEnds, Rebuilt, SplineSize,
 };
 
 #[cfg(not(feature = "solidcore"))]
@@ -150,6 +150,18 @@ pub fn join_bezier_pieces(pieces: &[Vec<[f64; 2]>], tolerance: f64) -> Result<Cu
     match which(OpKind::Curves) {
         #[cfg(feature = "solidcore")]
         Which::Solidcore => Solidcore.join_bezier_pieces(pieces, tolerance),
+        #[cfg(not(feature = "solidcore"))]
+        Which::Stub => Err(CurveRefused(NO_KERNEL.into())),
+    }
+}
+
+/// `curve` over `interval` made again as a clean spline on `[0, 1]`, of a count of control points
+/// or within a tolerance, with a certified bound of how far it is from `curve`
+/// ([`Curves::rebuild_curve`]).
+pub fn rebuild_curve(curve: &Curve, interval: [f64; 2], ask: RebuildAsk, ends: RebuildEnds) -> Result<Rebuilt, CurveRefused> {
+    match which(OpKind::Curves) {
+        #[cfg(feature = "solidcore")]
+        Which::Solidcore => Solidcore.rebuild_curve(curve, interval, ask, ends),
         #[cfg(not(feature = "solidcore"))]
         Which::Stub => Err(CurveRefused(NO_KERNEL.into())),
     }

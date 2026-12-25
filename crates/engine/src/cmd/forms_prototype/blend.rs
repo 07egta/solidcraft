@@ -1,7 +1,6 @@
 //! Blender interchange is pure Rust and uses the same transactional Form editor.
 use super::*;
 use crate::doc::forms::{Definition, Placement};
-use solidcraft_feature_forms::primitives::Parameters;
 use solidcraft_io::blend::{Import, Object};
 use std::collections::BTreeSet;
 mod surface;
@@ -22,54 +21,13 @@ fn summaries(objects: &[Object]) -> Vec<params::BlendObject> {
         .collect()
 }
 fn definition(object: &Object, file: &str) -> Definition {
-    let mut cage = object.cage.clone();
-    let (min, max) = cage.points.iter().fold(
-        (
-            solidcraft_kernel::api::Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
-            solidcraft_kernel::api::Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
-        ),
-        |(a, b), &p| {
-            (
-                solidcraft_kernel::api::Vec3::new(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z)),
-                solidcraft_kernel::api::Vec3::new(b.x.max(p.x), b.y.max(p.y), b.z.max(p.z)),
-            )
-        },
-    );
-    let center = (min + max) * 0.5;
-    for p in &mut cage.points {
-        *p -= center;
-    }
-    let size = max - min;
-    Definition {
-        imported: Some(Box::new(crate::doc::forms::Imported { file: file.into(), object: object.name.clone() })),
-        cage,
-        placement: Placement { origin: center, ..Default::default() },
-        parameters: Parameters {
-            dimensions: [size.x.clamp(0.1, 10000.), size.y.clamp(0.1, 10000.), size.z.clamp(0.1, 10000.)],
-            segments: [1; 3],
-            ..Default::default()
-        },
-        symmetry: None,
-        hierarchy: None,
-        matching: None,
-        profile: None,
-        pipe: None,
-        frozen: Default::default(),
-        result: None,
-    }
+    let imported = crate::doc::forms::Imported { file: file.into(), object: object.name.clone() };
+    Definition { imported: Some(Box::new(imported)), ..Definition::of_cage(object.cage.clone()) }
 }
 pub(super) fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let args: params::BlendImport = parse(p)?;
     path(&args.path)?;
-    if s.active_sketch.is_some() {
-        return Err(error("finish the sketch before importing Forms"));
-    }
-    if s.forms_prototype
-        .as_ref()
-        .is_some_and(|f| f.has_tool_preview() || f.editing_feature.is_some() || !f.parts.is_empty() || f.consumed_features().next().is_some())
-    {
-        return Err(error("finish or cancel the current Form and staged objects before importing"));
-    }
+    from_mesh::no_form_at_work(s, "importing Forms")?;
     if args.objects.len() > 16 || args.objects.iter().any(|n| n.is_empty() || n.len() > 256) {
         return Err(error("select at most 16 bounded object names"));
     }
@@ -86,14 +44,7 @@ pub(super) fn import(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(error(format!("no supported quad control cages: {}", rejected.join("; "))));
     }
     let definitions = objects.iter().map(|o| (o.name.clone(), definition(o, &args.path), o.levels)).collect();
-    let mut next = crate::forms_prototype::Form::from_import(definitions)?;
-    next.authoring_component = s.active_component;
-    next.authoring_path = s.active_occurrence_path.clone();
-    if let Some(current) = &mut s.forms_prototype {
-        current.replace_import(next);
-    } else {
-        s.forms_prototype = Some(Box::new(next));
-    }
+    from_mesh::open(s, crate::forms_prototype::Form::from_import(definitions)?);
     serde_json::to_value(params::BlendReply { path: args.path, objects: summaries(&objects), rejected, active: true, bytes: None, surface: None })
         .map_err(error)
 }

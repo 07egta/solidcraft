@@ -563,6 +563,7 @@ file pickers; their host UI supplies file paths. Useful entry points are:
 | `form.prototype.finish_options` | Stage the CAD tolerance and output operation |
 | `form.edit` | Reopen a saved Form feature |
 | `form.blend.import`, `form.blend.export` | Blender interchange |
+| `form.from_mesh` | Make a cage that follows a mesh body and edit it as a Form |
 
 Consult each command's input/output schema for exact parameters and limits.
 Blender import reads bounded mesh cages, units, supported object transforms,

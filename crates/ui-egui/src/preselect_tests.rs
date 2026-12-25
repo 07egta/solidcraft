@@ -7421,6 +7421,64 @@ fn mesh_conversion_direct_and_dialog_commands_use_source_bound_names() {
     assert!(solidcraft_engine::doc::naming::face_names(state.body("Mesh").unwrap()).iter().all(|name| name.contains(":mesh:")));
 }
 
+/// Convert Mesh's NURBS method: its Faces and Crease angle rows show for it alone, Faces left
+/// empty is the command's automatic number, and a number outside 6 to 6000 is refused in words.
+#[test]
+fn convert_mesh_nurbs_patches_send_their_own_rows() {
+    let mut h = mesh_conversion_harness();
+    h.app.session.selection = vec![Sel::Body { name: "Mesh".into() }];
+    h.app.start("mesh.convert");
+    h.frames(2);
+    let row = |label: &str| crate::scenario::rect_of(&format!("dialog:row:{label}")).is_some();
+    assert!(row("Tolerance") && !row("Faces") && !row("ui.mesh_convert.crease_angle"), "Standard has neither row");
+    let pick = |h: &mut crate::scenario::Harness, label: &str| {
+        let index = crate::dialogs_mesh_convert::METHOD_LABELS.iter().position(|l| *l == label).unwrap();
+        let Some(Kind::MeshConvert { method, .. }) = h.app.dialog.as_mut().map(|d| &mut d.kind) else { panic!("Convert Mesh") };
+        *method = index;
+        crate::scenario::clear_handles();
+        h.frames(2);
+    };
+    let sent = |h: &crate::scenario::Harness| apply_commands(&h.app, h.app.dialog.as_ref().unwrap()).map(|mut c| c.remove(0).1);
+    pick(&mut h, "ui.mesh_convert.method.nurbs");
+    assert!(row("Faces") && row("ui.mesh_convert.crease_angle"), "NURBS patches has both");
+    assert_eq!(sent(&h).unwrap(), json!({"body":"Mesh","tolerance":"0.05 mm","method":"nurbs","crease_angle":"30 deg"}));
+    let typed = |h: &mut crate::scenario::Harness, faces: &str, crease: &str| {
+        let Some(Kind::MeshConvert { nurbs, .. }) = h.app.dialog.as_mut().map(|d| &mut d.kind) else { panic!("Convert Mesh") };
+        (nurbs.faces, nurbs.crease_angle) = (faces.into(), crease.into());
+    };
+    typed(&mut h, " 24 ", "");
+    assert_eq!(sent(&h).unwrap(), json!({"body":"Mesh","tolerance":"0.05 mm","method":"nurbs","faces":24}));
+    for wrong in ["5", "6001", "2.5", "many"] {
+        typed(&mut h, wrong, "30 deg");
+        assert_eq!(sent(&h).unwrap_err(), "Enter a whole number of faces from 6 to 6000, or leave it empty.", "{wrong}");
+    }
+    // Another method sends neither, whatever its hidden rows hold.
+    pick(&mut h, "ui.mesh_convert.method.reconstruct");
+    assert!(!row("Faces") && !row("ui.mesh_convert.crease_angle"));
+    assert_eq!(sent(&h).unwrap(), json!({"body":"Mesh","tolerance":"0.05 mm","method":"reconstruct"}));
+}
+
+/// OK on NURBS patches makes the body of them and says how many there are and how far they are
+/// from the mesh.
+#[test]
+fn convert_mesh_nurbs_patches_say_what_was_made() {
+    let mut h = mesh_conversion_harness();
+    h.app.apply_off_thread = Some(std::time::Duration::ZERO);
+    h.app.session.selection = vec![Sel::Body { name: "Mesh".into() }];
+    h.app.start("mesh.convert");
+    h.frames(1);
+    let Some(Kind::MeshConvert { method, .. }) = h.app.dialog.as_mut().map(|d| &mut d.kind) else { panic!("Convert Mesh") };
+    *method = 2;
+    h.step(&json!({"key":"Enter"})).unwrap();
+    until_conversion_applied(&mut h);
+    assert!(h.app.dialog.is_none(), "{:?}", h.app.dialog.as_ref().and_then(|d| d.error.clone()));
+    let state = h.app.session.model.state();
+    let body = &state.body("Mesh").unwrap().body;
+    assert!(!body.is_mesh(), "made of faces");
+    let said = h.app.status.as_ref().map(|(text, ..)| text.clone()).unwrap_or_default();
+    assert!(said.starts_with(&format!("Convert Mesh: {} patches, up to ", body.face_count())), "{said}");
+}
+
 /// Repeated OK on an unsupported open mesh keeps the dialog and the imported design.
 #[test]
 fn failed_convert_mesh_submissions_keep_the_dialog_and_original_mesh() {

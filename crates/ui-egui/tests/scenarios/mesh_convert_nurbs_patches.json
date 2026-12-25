@@ -1,0 +1,23 @@
+[
+  {"note": "Convert Mesh, NURBS patches: the choice brings the Faces row (empty, so automatic) and the Crease angle row (30 deg), and OK says how many patches were made and how far they are from the mesh. The mesh is a box, read back from an STL file."},
+  {"call": "engine.execute", "params": {"command": "solid.box", "params": {"length": 30, "width": 20, "height": 10, "body_name": "Block"}}},
+  {"call": "engine.execute", "params": {"command": "file.export", "params": {"path": "$DIR/block.stl"}}},
+  {"call": "engine.execute", "params": {"command": "document.new", "params": {}}},
+  {"call": "engine.execute", "params": {"command": "file.insert_mesh", "params": {"path": "$DIR/block.stl", "name": "Scan"}}},
+  {"call": "ui.view", "params": {"view": "iso"}},
+  {"frames": 30},
+  {"start": "mesh.convert"},
+  {"frames": 3},
+  {"debug": "handles"},
+  {"click": {"world": [15, 0, 5]}},
+  {"frames": 5},
+  {"widget": "Standard", "near": "Method"},
+  {"frames": 3},
+  {"widget": "NURBS patches"},
+  {"frames": 3},
+  {"expect": {"dialog": "method: 2"}},
+  {"expect": {"dialog": "faces: \"\", crease_angle: \"30 deg\""}},
+  {"widget": "OK"},
+  {"until": {"dialog": null}},
+  {"expect": {"errors": 0, "status": "from the mesh"}}
+]

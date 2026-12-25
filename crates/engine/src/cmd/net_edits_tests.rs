@@ -246,20 +246,30 @@ fn a_g0_rebuild_reports_the_angle_after_at_each_edge() {
     assert!(edges.iter().filter(|e| e["kind"] == "free").all(|e| e["angle_after_deg"].is_null()), "{r}");
 }
 
-/// T6: a fit spline turned a quarter turn about Y is a rational surface, whose refit has no
-/// certified bound: refused (rational).
+/// T6: a fit spline turned a quarter turn about Y is a rational surface. Rebuilt on the spans the
+/// command finds, it is polynomial, within the tolerance of what it was, and the feature saves no
+/// spans of its own.
 #[test]
-fn a_rational_face_is_refused() {
+fn a_rational_face_is_rebuilt_polynomial_on_the_spans_it_needs() {
     let mut s = Session::default();
     let curve = spline(&mut s, json!("XY"), "Profile", json!([[10, 0], [14, 5], [12, 10]]), false);
     run(&mut s, "surface.revolve", json!({"sketch": "Profile", "curves": [curve], "axis": "y", "angle": "90 deg", "body_name": "Turned"}));
-    let why = refused(&mut s, json!({"faces": [[14, 5, 0]], "degree": {"u": 3, "v": 3}, "spans": {"u": 4, "v": 4}, "tolerance": 0.1}));
-    assert!(why.contains("rational"), "{why}");
+    let before = area(&s, "Turned");
+    let r = run(&mut s, "surface.rebuild", json!({"faces": [[14, 5, 0]], "degree": {"u": 3, "v": 3}, "tolerance": 0.01}));
+    let bound = r["faces"][0]["bound_mm"].as_f64().unwrap();
+    assert!(bound > 0.0 && bound <= 0.01, "{r}");
+    let net = run(&mut s, "model.control_net", json!({"body": "Turned", "face": [14, 5, 0]}));
+    assert!(net["weights"].is_null(), "{net}");
+    // about 200 mm² with radii over 10 mm: a hundredth of a millimetre moves it by far less than 1
+    assert!((area(&s, "Turned") - before).abs() < 1.0);
+    let saved = serde_json::to_value(&s.doc.features.last().unwrap().kind).unwrap();
+    assert!(saved.get("spans").is_none(), "{saved}");
 }
 
-/// T7: the lens with a Ø6 hole cut across it: its wall is trimmed, and refused (trimmed).
+/// T7: the lens with a Ø6 hole cut across it: its wall is trimmed, and rebuilt to its own spans
+/// (as T1's untrimmed one) with the hole where it was and the volume kept.
 #[test]
-fn a_trimmed_face_is_refused() {
+fn a_trimmed_face_is_rebuilt_with_its_hole() {
     let mut s = Session::default();
     lens(&mut s);
     run(&mut s, "sketch.create", json!({"plane": "XZ", "name": "Hole"}));
@@ -268,17 +278,24 @@ fn a_trimmed_face_is_refused() {
     run(&mut s, "sketch.finish", json!({}));
     let cut = run(&mut s, "solid.extrude", json!({"sketch": "Hole", "through_all": true, "direction": "symmetric", "operation": "cut"}));
     assert_eq!(cut["changed_bodies"], json!(["Lens"]), "{cut}");
-    let why = refused(&mut s, json!({"faces": [[70, 8, 15]], "degree": {"u": 3, "v": 1}, "spans": {"u": 4, "v": 1}, "tolerance": 1e-6}));
-    assert!(why.contains("trimmed"), "{why}");
+    let (volume_before, faces_before) = (volume(&s, "Lens"), face_count(&s, "Lens"));
+    let r = run(&mut s, "surface.rebuild", json!({"faces": [[70, 8, 15]], "degree": {"u": 3, "v": 1}, "spans": {"u": 4, "v": 1}, "tolerance": 1e-6}));
+    assert!(r["faces"][0]["bound_mm"].as_f64().unwrap() <= 1e-6, "{r}");
+    assert_eq!(face_count(&s, "Lens"), faces_before);
+    let change = (volume(&s, "Lens") - volume_before).abs();
+    assert!(change < 1e-6 * volume_before, "{change}");
 }
 
-/// T8: a box's face is a plane, with no net of its own: refused (not_spline).
+/// T8: a box's face is a plane, which every net holds: it is rebuilt exactly, on one span each way
+/// when they are left to the command, and the box keeps its volume.
 #[test]
-fn a_plane_is_refused() {
+fn a_plane_is_rebuilt_as_it_is() {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "center": [0, 0, 5], "body_name": "Block"}));
-    let why = refused(&mut s, json!({"faces": [[0, 0, 10]], "degree": {"u": 3, "v": 3}, "spans": {"u": 2, "v": 2}, "tolerance": 0.1}));
-    assert!(why.contains("not_spline"), "{why}");
+    let r = run(&mut s, "surface.rebuild", json!({"faces": [[0, 0, 10]], "degree": {"u": 3, "v": 3}, "tolerance": 0.1}));
+    assert_eq!(r["faces"][0]["after"], json!({"degree": {"u": 3, "v": 3}, "count": {"u": 4, "v": 4}}), "{r}");
+    assert!(r["faces"][0]["bound_mm"].as_f64().unwrap() < 1e-9, "{r}");
+    assert!((volume(&s, "Block") - 1000.0).abs() < 1e-6);
 }
 
 /// T10: hostile parameters are refused, each with its own message, and leave the design as it

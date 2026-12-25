@@ -5,7 +5,7 @@
 
 use solidcore_ops::continuity::ContinuityTolerances as OpsTolerances;
 use solidcore_ops::surface_cvs::{
-    CreaseRun as OpsRun, Direction, EdgeKind, EditLimits as OpsLimits, EditRefusal, EditReport, FaceNet as OpsNet, FaceRebuild, FieldLock as OpsLock,
+    CreaseRun as OpsRun, Direction, EdgeKind, EditLimits as OpsLimits, EditRefusal, EditReport, FaceFit, FaceNet as OpsNet, FieldLock as OpsLock,
     FieldLocks as OpsLocks, GapTrend as OpsTrend, KnotCheck as OpsKnots, KnotSkip as OpsSkip, NetCheck as OpsCheck, NetRefusal, NetShape as OpsShape,
     RemovedKnot as OpsRemoved, edit_faces, face_edit_net, face_net_check, face_surface_net, field_face as ops_field_face, field_of_moves,
     offset_field,
@@ -210,13 +210,13 @@ fn edit_body(body: &Body, edits: &[FaceEdit], l: &EditLimits) -> Result<(Body, N
     let mut asked = Vec::with_capacity(edits.len());
     for e in edits {
         match e.edit {
-            NetEdit::Rebuild { degree, spans } => asked.push(FaceRebuild { face: e.face, degree, spans }),
+            NetEdit::Rebuild { degree, spans } => asked.push(FaceFit { face: e.face, degree, spans }),
             _ => return Err(NetEditRefused::Unsupported),
         }
     }
     let ops_limits = limits(l);
     // under the job's stop token, so a cancelled build stops the edit at the kernel's next check
-    let made = crate::guard("net edit", || Ok(crate::watch::under_stop(|| edit_faces(body.record(), &asked, &ops_limits))))
+    let made = crate::guard("net edit", || Ok(crate::watch::under_stop(|| fit_faces(body.record(), &asked, &ops_limits))))
         .map_err(|e| NetEditRefused::Failed(e.to_string()))?;
     let (record, report) = made.map_err(edit_refused)?;
     let failed = |e: crate::KernelError| match e {

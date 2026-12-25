@@ -1,5 +1,5 @@
 //! Contracts and result types for the control-net edits in `cmd/net_edits.rs`: Rebuild Surface
-//! (`surface.rebuild`), the B-spline faces of a body refitted to a degree and a number of spans
+//! (`surface.rebuild`), faces of a body refitted as B-splines to a degree and a number of spans
 //! within a tolerance.
 //!
 //! The handler reads its parameters with the same functions as the contract ([`rebuild_faces`],
@@ -63,6 +63,15 @@ fn rebuild_face(v: &Value) -> Option<RebuildFace> {
 pub(crate) fn rebuild_faces(v: Option<&Value>) -> Option<Vec<RebuildFace>> {
     let a = v?.as_array().filter(|a| !a.is_empty() && a.len() <= MAX_REBUILD_FACES)?;
     a.iter().map(rebuild_face).collect()
+}
+
+/// `v` as the spans of a rebuild, within `degree`'s: `None` inside when they are left to the
+/// kernel (left out or null).
+pub(crate) fn rebuild_spans(v: Option<&Value>, degree: &Uv<u32>) -> Option<Option<Uv<u32>>> {
+    match v {
+        None | Some(Value::Null) => Some(None),
+        given => net_counts(given, 1..=MAX_POINTS).filter(|spans| counts_fit(spans, degree)).map(Some),
+    }
 }
 
 /// `v` as a count along u and v (`{"u": n, "v": n}`), each in `range`.
@@ -155,15 +164,18 @@ fn degree_schema(_: &mut SchemaGenerator) -> Schema {
     })
 }
 
-fn spans<'de, D: Deserializer<'de>>(d: D) -> Result<Uv<u32>, D::Error> {
+fn spans<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Uv<u32>>, D::Error> {
     let v = Value::deserialize(d)?;
-    net_counts(Some(&v), 1..=MAX_POINTS).ok_or_else(|| D::Error::custom(whole(SPANS)))
+    if v.is_null() {
+        return Ok(None);
+    }
+    net_counts(Some(&v), 1..=MAX_POINTS).map(Some).ok_or_else(|| D::Error::custom(whole(SPANS)))
 }
 
 fn spans_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({
-        "description": "The spans along u and along v, each of one length over the face's parameter box: at least 1, and spans plus degree at most 4096 each way.",
-        "type": "object",
+        "description": "The spans along u and along v, each of one length over the face's parameter box: at least 1, and spans plus degree at most 4096 each way. Left out: the fewest found within the tolerance.",
+        "type": ["object", "null"],
         "properties": {"u": {"type": "integer", "minimum": 1, "maximum": MAX_POINTS}, "v": {"type": "integer", "minimum": 1, "maximum": MAX_POINTS}},
         "required": ["u", "v"],
         "additionalProperties": false
@@ -188,8 +200,8 @@ fn body_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({"type": ["string", "null"], "minLength": 1})
 }
 
-/// Rebuild the B-spline faces of one body: each face's surface refitted to `degree` and `spans`
-/// along u and v, its edges and trim kept, and refused unless the new face stays within
+/// Rebuild faces of one body as B-splines: each face's surface refitted to `degree` and `spans`
+/// along u and v (as few spans as reach the tolerance when left out), its edges and trim kept, and refused unless the new face stays within
 /// `tolerance` of the old one by the kernel's certified bound. One undo step.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -202,9 +214,9 @@ pub struct RebuildParams {
     #[serde(deserialize_with = "degree")]
     #[schemars(schema_with = "degree_schema")]
     pub degree: Uv<u32>,
-    #[serde(deserialize_with = "spans")]
+    #[serde(default, deserialize_with = "spans")]
     #[schemars(schema_with = "spans_schema")]
-    pub spans: Uv<u32>,
+    pub spans: Option<Uv<u32>>,
     /// How far a rebuilt face may move from the old one at any point: a length, a bare number in
     /// the design's unit, greater than 0 and at most 100 mm (inspect.control_net_check's presets:
     /// print 0.2 mm, machine 0.05 mm).

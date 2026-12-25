@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use solidcraft_feature_forms::fitting::StarFit;
 use solidcraft_feature_forms::{Cage, primitives::Parameters};
 use solidcraft_geom::prelude::*;
+use solidcraft_kernel::api::Vec3;
 
 mod association;
 mod capping;
@@ -125,6 +126,36 @@ pub struct ConversionReport {
     pub solid: bool,
 }
 impl Definition {
+    /// A Form of `cage` and nothing else, placed at the middle of the cage's bounds.
+    #[must_use]
+    pub fn of_cage(mut cage: Cage) -> Self {
+        let bounds = cage.points.iter().fold(None, |bounds: Option<(Vec3, Vec3)>, &p| {
+            let (low, high) = bounds.unwrap_or((p, p));
+            Some((Vec3::new(low.x.min(p.x), low.y.min(p.y), low.z.min(p.z)), Vec3::new(high.x.max(p.x), high.y.max(p.y), high.z.max(p.z))))
+        });
+        let (low, high) = bounds.unwrap_or((Vec3::ZERO, Vec3::ZERO));
+        let (centre, size) = ((low + high) * 0.5, high - low);
+        for p in &mut cage.points {
+            *p -= centre;
+        }
+        Self {
+            imported: None,
+            pipe: None,
+            profile: None,
+            matching: None,
+            placement: Placement { origin: centre, ..Default::default() },
+            cage,
+            parameters: Parameters {
+                dimensions: [size.x, size.y, size.z].map(|side| side.clamp(0.1, 10_000.0)),
+                segments: [1; 3],
+                ..Default::default()
+            },
+            symmetry: None,
+            hierarchy: None,
+            frozen: Default::default(),
+            result: None,
+        }
+    }
     /// Turns off a saved circular symmetry that is not the cage's own: partners that are not each
     /// other's turned copies, or faces or creases that do not follow them. Says what was turned
     /// off, for the design's load warnings. A record no command writes. A mirror record is left
@@ -247,6 +278,46 @@ pub(crate) fn convert_with(definition: &Definition, tolerance: f64, stars: StarF
     let (body, report, _) = convert_source_with_preview(definition, tolerance, false, stars)?;
     Ok((body, report))
 }
+/// [`convert`] of a Form that is only a cage, never refused for the distance of its patches from
+/// the cage's limit surface: where that cannot be brought within `tolerance`, they are the closest
+/// found and the report says how far they are. `stop` is asked through the fit, and `sewing` from
+/// when the patches are fitted.
+pub(crate) fn convert_closest(
+    definition: &Definition,
+    tolerance: f64,
+    stop: &dyn Fn() -> bool,
+    sewing: &dyn Fn() -> bool,
+) -> Result<(crate::kernel::Body, ConversionReport)> {
+    let stopped = || DocError::Invalid("the Forms fit was cancelled".into());
+    validate_definition(definition)?;
+    let mut fit = definition.cage.fit_patches_closest(tolerance, stop).map_err(|e| DocError::Invalid(e.to_string()))?;
+    let mut sheets = Vec::with_capacity(fit.patches.len());
+    let mut rechart_deviation = 0.0_f64;
+    for patch in &fit.patches {
+        if stop() {
+            return Err(stopped());
+        }
+        let (sheet, deviation) = closest_sheet(patch, (tolerance - fit.sampled_deviation).max(tolerance * 0.25))?;
+        sheets.push(sheet);
+        rechart_deviation = rechart_deviation.max(deviation);
+    }
+    fit.sampled_deviation += rechart_deviation;
+    if sewing() {
+        return Err(stopped());
+    }
+    sewn(definition, &FittedSource { fit, sheets, trimmed_roots: false, quad_caps: Vec::new() }, None)
+}
+/// One patch as a sheet, on another chart where its own is singular at a corner: the closest one
+/// found, looked for within `budget` first and then ever farther.
+fn closest_sheet(patch: &solidcraft_geom::bspline::NurbsSurface, budget: f64) -> Result<(crate::kernel::Body, f64)> {
+    let mut budget = budget.clamp(1e-6, 1.0);
+    loop {
+        match crate::kernel::fitted_nurbs_sheet(patch, budget) {
+            Err(crate::kernel::KernelError::Invalid(_)) if budget < 1.0 => budget = (budget * 10.0).min(1.0),
+            made => return Ok(made?),
+        }
+    }
+}
 /// Exact skin and logical guide routes from the very same source fit.
 pub fn convert_with_guides(definition: &Definition, tolerance: f64) -> Result<(crate::kernel::Body, ConversionReport, SelectionGuides)> {
     let (body, report, source) = convert_source(definition, tolerance)?;
@@ -314,21 +385,33 @@ fn convert_source_with_preview(
     let site =
         definition.hierarchy.as_ref().map(|h| h.validated_boundary_collapse()).transpose().map_err(|e| DocError::Invalid(e.to_string()))?.flatten();
     let collapsed = site.map(|site| collapse::stitch(&mut source, site)).transpose()?;
-    let FittedSource { fit, sheets, trimmed_roots, quad_caps } = &source;
+    let prepared = if let Some((body, owners)) = collapsed {
+        Some((body, owners, source.fit.sampled_deviation))
+    } else if compact_preview {
+        preview_compaction::stitch(definition, &source, tolerance)
+    } else {
+        None
+    };
     #[cfg(test)]
-    solidcraft_geom::note!("Forms fit ({} patches): {:?}", fit.patches.len(), timing.elapsed());
+    solidcraft_geom::note!("Forms fit ({} patches): {:?}", source.fit.patches.len(), timing.elapsed());
+    let (body, report) = sewn(definition, &source, prepared)?;
+    Ok((body, report, source))
+}
+/// The body of a Form's fitted sheets, placed: `prepared` (a body sewn already, its faces' owners
+/// and its sampled distance) or the sheets sewn.
+fn sewn(
+    definition: &Definition,
+    source: &FittedSource,
+    prepared: Option<(crate::kernel::Body, Vec<usize>, f64)>,
+) -> Result<(crate::kernel::Body, ConversionReport)> {
+    #[cfg(test)]
+    let timing = std::time::Instant::now();
+    let FittedSource { fit, sheets, trimmed_roots, quad_caps } = source;
     // Caps add sewing operands. The fitted skin's patches, charts and owners stay aligned.
     let sheet_roots = if quad_caps.is_empty() {
         std::borrow::Cow::Borrowed(fit.patch_roots.as_slice())
     } else {
         std::borrow::Cow::Owned(fit.patch_roots.iter().copied().chain(quad_caps.iter().map(|cap| cap.face)).collect())
-    };
-    let prepared = if let Some((body, owners)) = collapsed {
-        Some((body, owners, fit.sampled_deviation))
-    } else if compact_preview {
-        preview_compaction::stitch(definition, &source, tolerance)
-    } else {
-        None
     };
     let (mut body, patch_roots, sampled_deviation) = match prepared {
         Some(preview) => preview,
@@ -381,7 +464,6 @@ fn convert_source_with_preview(
             patch_roots,
             solid,
         },
-        source,
     ))
 }
 /// Logical owners in the sewn body's canonical face order. A stitch may reorder

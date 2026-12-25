@@ -5,12 +5,16 @@ use solidcore_ops::Error;
 use solidcore_ops::mesh_fit;
 use solidcore_record::Vec3;
 use solidcraft_kernel_api::MeshFit;
-use solidcraft_kernel_api::mesh_fit::{MeshFitError, MeshReconstruction, MeshRepair, MeshRepairReport, ReconstructionKind};
+use solidcraft_kernel_api::mesh_fit::{
+    self as api, CageDeviation, CageOptions, MeshCage, MeshFitError, MeshReconstruction, MeshRepair, MeshRepairReport, ReconstructionKind,
+};
 
 use super::Solidcore;
 
 // The construction order kernel-api names is solidcore's.
-const _: () = assert!(solidcraft_kernel_api::mesh_fit::FACE_ORDER_VERSION == mesh_fit::FACE_ORDER_VERSION);
+const _: () = assert!(api::FACE_ORDER_VERSION == mesh_fit::FACE_ORDER_VERSION);
+// The bounds kernel-api names are solidcore's.
+const _: () = assert!(api::MIN_CAGE_FACES == mesh_fit::MIN_CAGE_FACES && api::MAX_CAGE_FACES == mesh_fit::MAX_CAGE_FACES);
 
 /// solidcore's failure in its own words: a cancellation apart, everything else as it says it.
 fn failed(error: Error) -> MeshFitError {
@@ -53,5 +57,34 @@ impl MeshFit for Solidcore {
             first_pinched_edge: r.first_pinched_edge.map(|ends| ends.map(|[x, y, z]| Vec3::new(x, y, z))),
         };
         Ok(MeshRepair { positions, triangles, report })
+    }
+
+    fn cage_mesh(
+        &self,
+        positions: &[Vec3],
+        triangles: &[[u32; 3]],
+        options: &CageOptions,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<MeshCage, MeshFitError> {
+        let CageOptions { faces, crease_angle, tolerance } = *options;
+        let made =
+            mesh_fit::cage_mesh(positions, triangles, &mesh_fit::CageOptions { faces, crease_angle, tolerance }, stop).map_err(
+                |error| match error {
+                    mesh_fit::CageError::NotManifold => {
+                        MeshFitError::NotManifold("an edge of the mesh has more than two triangles, or two wound against each other".into())
+                    }
+                    mesh_fit::CageError::Failed(error) => failed(error),
+                },
+            )?;
+        let mesh_fit::CageDeviation { mesh_to_surface, surface_to_mesh, rms } = made.deviation;
+        Ok(MeshCage {
+            points: made.points,
+            faces: made.faces,
+            edge_creases: made.edge_creases,
+            vertex_creases: made.vertex_creases,
+            deviation: CageDeviation { mesh_to_surface, surface_to_mesh, rms },
+            within: made.within,
+            rounds: made.rounds,
+        })
     }
 }

@@ -573,7 +573,7 @@ fn eval_component_chain(
         }
         let mut warning = None;
         let mut import_report = None;
-        let mut repair = None;
+        let mut work = None;
         let _ = kernel::result_versions::take_used();
         let t0 = now();
         let run_step = || {
@@ -591,7 +591,7 @@ fn eval_component_chain(
                         &mut next,
                         &mut warning,
                         &mut import_report,
-                        &mut repair,
+                        &mut work,
                         heal,
                         None,
                         prepared_imports.get(f.id),
@@ -664,7 +664,7 @@ fn eval_component_chain(
             error_code: None,
             warning,
             import_report,
-            repair,
+            work,
             lost_projections: None,
             ms,
             state: change,

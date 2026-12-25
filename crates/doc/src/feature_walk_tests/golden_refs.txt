@@ -340,6 +340,8 @@ capture_position
 import
 mesh_convert
   remap_bodies: body
+mesh_convert_nurbs
+  remap_bodies: body
 mesh_reduce
   remap_bodies: body
 mesh_import

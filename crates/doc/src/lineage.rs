@@ -863,6 +863,23 @@ pub(crate) fn reconstructed_primitives_tool(body: Body, positions: &[Vec3], tria
     mesh_faces_named(body, b"solidcraft-mesh-untessellate-v1", 1, 0, positions, triangles, tolerance)
 }
 
+/// A mesh made into NURBS patches by Convert Mesh's NURBS method ([`crate::mesh_patches`]), its
+/// faces named like [`reconstructed_tool`]'s, under a prefix of their own. The faces are in the
+/// order of the cage's, which the number asked for and the crease angle (radians) change too.
+pub(crate) fn mesh_patches_tool(
+    body: Body,
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    tolerance: f64,
+    faces: Option<usize>,
+    crease_angle: f64,
+) -> Traced {
+    let mut prefix = b"solidcraft-mesh-nurbs-v1".to_vec();
+    prefix.extend((faces.unwrap_or(0) as u64).to_le_bytes());
+    prefix.extend(crease_angle.to_le_bytes());
+    mesh_faces_named(body, &prefix, 1, 0, positions, triangles, tolerance)
+}
+
 /// Each face of a body rebuilt from a mesh named `mesh:<digest>:face:<k>`, the digest of the
 /// method (`prefix`, `order` and `kind`), the tolerance and the mesh.
 fn mesh_faces_named(body: Body, prefix: &[u8], order: u32, kind: u8, positions: &[Vec3], triangles: &[[u32; 3]], tolerance: f64) -> Traced {

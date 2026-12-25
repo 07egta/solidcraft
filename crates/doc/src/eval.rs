@@ -2902,7 +2902,7 @@ struct CachedEval<S> {
     error_code: Option<kernel::ErrorCode>,
     warning: Option<String>,
     import_report: Option<Arc<kernel::ImportReport>>,
-    repair: Option<Arc<kernel::RepairReport>>,
+    work: Option<Arc<WorkReport>>,
     lost_projections: Option<Arc<Vec<crate::LostProjection>>>,
     ms: f64,
     state: S,
@@ -3678,7 +3678,7 @@ impl<S> CachedEval<S> {
             error_code: self.error_code.clone(),
             warning: self.warning.clone(),
             import_report: self.import_report.clone(),
-            repair: self.repair.clone(),
+            work: self.work.clone(),
             lost_projections: self.lost_projections.clone(),
             ms: self.ms,
             state,
@@ -4209,6 +4209,15 @@ fn one_copy_per_solid_first(cold: Vec<&ModelBody>) -> Vec<&ModelBody> {
     first
 }
 
+/// What a feature found while it was built, beside its bodies ([`FeatureResult::work`]).
+#[derive(Clone, Debug)]
+pub enum WorkReport {
+    /// What Repair Part changed, face by face.
+    Repair(kernel::RepairReport),
+    /// What Convert Mesh's NURBS method made, and how far it is from the mesh.
+    MeshPatches(crate::MeshPatches),
+}
+
 /// Evaluation result of one feature.
 #[derive(Clone, Debug, Serialize)]
 pub struct FeatureResult {
@@ -4228,9 +4237,9 @@ pub struct FeatureResult {
     /// (`warning` is the first of them as the kernel words them).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub import_report: Option<Arc<kernel::ImportReport>>,
-    /// What a Repair Part feature changed, face by face (the command's reply says it).
+    /// What a feature that reports on its own work found (the command's reply says it).
     #[serde(skip)]
-    pub repair: Option<Arc<kernel::RepairReport>>,
+    pub work: Option<Arc<WorkReport>>,
     /// A sketch that failed for projections kept by names that find nothing: which
     /// ([`crate::DocError::LostProjections`]; `error` is their message).
     #[serde(skip)]
@@ -11959,7 +11968,7 @@ impl Model {
                         internal: false,
                         warning: None,
                         import_report: None,
-                        repair: None,
+                        work: None,
                         lost_projections: None,
                         ms: 0.0,
                         skipped: true,
@@ -11999,7 +12008,7 @@ impl Model {
                         internal: false,
                         warning: None,
                         import_report: None,
-                        repair: None,
+                        work: None,
                         lost_projections: None,
                         ms: 0.0,
                         skipped: false,
@@ -12065,7 +12074,7 @@ impl Model {
                                 error_code: r.error_code.clone(),
                                 warning: r.warning.clone(),
                                 import_report: r.import_report.clone(),
-                                repair: r.repair.clone(),
+                                work: r.work.clone(),
                                 lost_projections: r.lost_projections.clone(),
                                 ms: r.ms,
                                 state: r.state.clone(),
@@ -12130,7 +12139,7 @@ impl Model {
                         internal: false,
                         warning,
                         import_report: c.import_report,
-                        repair: c.repair,
+                        work: c.work,
                         lost_projections: c.lost_projections,
                         ms: c.ms,
                         skipped: false,
@@ -12211,7 +12220,7 @@ impl Model {
                                 error: kernel::KernelError::Failed(String::new()),
                                 warning: build.check_warning.clone(),
                                 import_report: r.import_report.clone(),
-                                repair: r.repair.clone(),
+                                work: r.work.clone(),
                                 ms: r.ms,
                             };
                             let name = f.name.clone();
@@ -12231,7 +12240,7 @@ impl Model {
                                 error_code: None,
                                 warning: build.warning.clone(),
                                 import_report: r.import_report.clone(),
-                                repair: r.repair.clone(),
+                                work: r.work.clone(),
                                 lost_projections: None,
                                 ms: r.ms,
                                 state: next.clone(),
@@ -12256,7 +12265,7 @@ impl Model {
                             internal: false,
                             warning: with_retained_notes(doc, build.warning.clone(), f, &state),
                             import_report: r.import_report.clone(),
-                            repair: r.repair.clone(),
+                            work: r.work.clone(),
                             lost_projections: None,
                             ms: r.ms,
                             skipped: false,
@@ -12368,7 +12377,7 @@ impl Model {
                 let replayed = cached.is_some() && prefetched_change.is_none();
                 let mut warning = cached.as_ref().and_then(|c| c.warning.clone());
                 let mut import_report = cached.as_ref().and_then(|c| c.import_report.clone());
-                let mut repair = cached.as_ref().and_then(|c| c.repair.clone());
+                let mut work = cached.as_ref().and_then(|c| c.work.clone());
                 let mut lost_projections = cached.as_ref().and_then(|c| c.lost_projections.clone());
                 // Face references by name: move each face point onto its named face (on the body the
                 // feature names, when it names one and the face is there).
@@ -12413,10 +12422,10 @@ impl Model {
                     _ if cached.is_some() => Ok(()),
                     Some(e) => Err(kernel::KernelError::Failed(e)),
                     None if refused.is_some() => {
-                        let refused = refused.clone().map(|x| (x.error, x.warning, x.import_report, x.repair));
+                        let refused = refused.clone().map(|x| (x.error, x.warning, x.import_report, x.work));
                         match refused {
                             Some((e, w, ir, rp)) => {
-                                (warning, import_report, repair) = (w, ir, rp);
+                                (warning, import_report, work) = (w, ir, rp);
                                 Err(e)
                             }
                             None => Ok(()),
@@ -12461,7 +12470,7 @@ impl Model {
                                             &mut next,
                                             &mut warning,
                                             &mut import_report,
-                                            &mut repair,
+                                            &mut work,
                                             heal,
                                             meshes,
                                             prepared_imports.get(f.id),
@@ -12520,7 +12529,7 @@ impl Model {
                                         next.named_faces.insert(f.id, points.clone());
                                     }
                                     warning = notes.clone();
-                                    (import_report, repair, lost_projections, kernel_error_code, apart) = (None, None, None, None, None);
+                                    (import_report, work, lost_projections, kernel_error_code, apart) = (None, None, None, None, None);
                                     kernel::failure::clear();
                                     at = kernel::rigor::Rigor::Certified;
                                 }
@@ -12566,7 +12575,7 @@ impl Model {
                         error: kernel::KernelError::Failed(String::new()),
                         warning: check_warning.clone(),
                         import_report: import_report.clone(),
-                        repair: repair.clone(),
+                        work: work.clone(),
                         ms: t0.elapsed().as_secs_f64() * 1000.0,
                     };
                     let name = f.name.clone();
@@ -12757,7 +12766,7 @@ impl Model {
                         error_code: error_code.clone(),
                         warning: warning.clone(),
                         import_report: import_report.clone(),
-                        repair: repair.clone(),
+                        work: work.clone(),
                         lost_projections: lost_projections.clone(),
                         ms,
                         state: state.clone(),
@@ -12795,7 +12804,7 @@ impl Model {
                     internal,
                     warning,
                     import_report,
-                    repair,
+                    work,
                     lost_projections,
                     ms,
                     skipped: false,
@@ -33954,7 +33963,7 @@ fn eval_finger_joint(
 /// A mesh repaired for Convert Mesh's Repair option, refused with what is still wrong when the
 /// repair cannot close it.
 #[cfg(feature = "mesh-convert")]
-fn repair_mesh(positions: &[Vec3], triangles: &[[u32; 3]]) -> Result<solidcraft_feature_mesh_fit::ops::mesh::MeshRepair> {
+fn repair_mesh(positions: &[Vec3], triangles: &[[u32; 3]], open: bool) -> Result<solidcraft_feature_mesh_fit::ops::mesh::MeshRepair> {
     // A cancelled repair stays a cancelled kernel step (the words of the kernel's own), not a
     // refusal of the mesh.
     let repaired = solidcraft_feature_mesh_fit::ops::mesh::repair_mesh(positions, triangles).map_err(|error| {
@@ -33966,7 +33975,7 @@ fn repair_mesh(positions: &[Vec3], triangles: &[[u32; 3]]) -> Result<solidcraft_
         }
     })?;
     let report = &repaired.report;
-    if !report.closed() {
+    if !(report.closed() || open && report.crowded_edges == 0) {
         if report.shells_sharing_edges {
             return Err(DocError::Invalid(
                 "mesh repair could not close the mesh: closed shells appear to share edges; separate the shells before converting".into(),
@@ -34010,14 +34019,14 @@ mod repair_mesh_tests {
         // A cube with its top missing.
         let triangles = [[0, 2, 1], [0, 3, 2], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
         // Stopped at its third check for a stop, inside the repair.
-        let (answer, stopped) = kernel::within_polls(3, || repair_mesh(&positions, &triangles));
+        let (answer, stopped) = kernel::within_polls(3, || repair_mesh(&positions, &triangles, false));
         assert!(stopped);
         match answer {
             Err(DocError::Kernel(kernel::KernelError::Failed(why))) => assert_eq!(why, "mesh repair cancelled"),
             other => panic!("expected a cancelled kernel step, got {other:?}"),
         }
         // Not stopped, the same mesh is repaired and closed.
-        let (answer, stopped) = kernel::within_polls(1_000_000, || repair_mesh(&positions, &triangles));
+        let (answer, stopped) = kernel::within_polls(1_000_000, || repair_mesh(&positions, &triangles, false));
         assert!(!stopped);
         assert!(answer.unwrap().report.closed());
     }
@@ -34066,7 +34075,7 @@ mod repair_mesh_tests {
                 }
             }
         }
-        match repair_mesh(&positions, &triangles) {
+        match repair_mesh(&positions, &triangles, false) {
             Err(DocError::Invalid(why)) => {
                 assert!(why.contains("one closed surface that touches itself along one edge from (10, 10, 0) to (10, 10, 10)"), "{why}")
             }
@@ -34079,23 +34088,24 @@ mod repair_mesh_tests {
         // A flat square of two facets: whether it encloses anything cannot be told, and the
         // refusal says so.
         let positions = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]].map(|[x, y, z]| Vec3::new(x, y, z));
-        match repair_mesh(&positions, &[[0, 1, 2], [0, 2, 3]]) {
+        match repair_mesh(&positions, &[[0, 1, 2], [0, 2, 3]], false) {
             Err(DocError::Invalid(why)) => assert!(why.contains("flat to within rounding") && why.contains("too thin to tell"), "{why}"),
             other => panic!("expected a refusal, got {other:?}"),
         }
     }
 }
 
-/// The mesh Convert Mesh converts with the Repair option: the repaired one.
+/// The mesh Convert Mesh converts with the Repair option: the repaired one. With `open`, one the
+/// repair leaves with holes will do.
 #[cfg(feature = "mesh-convert")]
-fn repaired_mesh(positions: &[Vec3], triangles: &[[u32; 3]]) -> Result<(Vec<Vec3>, Vec<[u32; 3]>)> {
-    let solidcraft_feature_mesh_fit::ops::mesh::MeshRepair { positions, triangles, .. } = repair_mesh(positions, triangles)?;
+fn repaired_mesh(positions: &[Vec3], triangles: &[[u32; 3]], open: bool) -> Result<(Vec<Vec3>, Vec<[u32; 3]>)> {
+    let solidcraft_feature_mesh_fit::ops::mesh::MeshRepair { positions, triangles, .. } = repair_mesh(positions, triangles, open)?;
     Ok((positions, triangles))
 }
 
 /// A build without `mesh-convert` (the kernel stub build) has no mesh repair.
 #[cfg(not(feature = "mesh-convert"))]
-fn repaired_mesh(_: &[Vec3], _: &[[u32; 3]]) -> Result<(Vec<Vec3>, Vec<[u32; 3]>)> {
+fn repaired_mesh(_: &[Vec3], _: &[[u32; 3]], _: bool) -> Result<(Vec<Vec3>, Vec<[u32; 3]>)> {
     Err(DocError::Invalid("Convert Mesh's Repair option is not available in this build".into()))
 }
 
@@ -34188,7 +34198,7 @@ fn eval_feature(
     st: &mut ModelState,
     warning: &mut Option<String>,
     import_report: &mut Option<Arc<kernel::ImportReport>>,
-    repair: &mut Option<Arc<kernel::RepairReport>>,
+    work: &mut Option<Arc<WorkReport>>,
     heal: bool,
     prepared_meshes: Option<&PreparedMeshImport>,
     prepared_import: Option<&parallel::PreparedImport>,
@@ -34242,7 +34252,7 @@ fn eval_feature(
     let mut result = if forced {
         Err(DocError::Invalid("keeping the edge failed (forced by a test)".into()))
     } else {
-        eval_feature_kind(doc, vals, f, st, warning, import_report, repair, heal, prepared_meshes, prepared_import, previous_import, history, sources)
+        eval_feature_kind(doc, vals, f, st, warning, import_report, work, heal, prepared_meshes, prepared_import, previous_import, history, sources)
     };
     // Rolled past only where keeping the edges changed what the kernel did: where none of its
     // blends kept edges (a round of several edges rolls past whatever is asked), the blends
@@ -34260,7 +34270,7 @@ fn eval_feature(
             &mut rolled_st,
             &mut rolled_warning,
             import_report,
-            repair,
+            work,
             heal,
             prepared_meshes,
             prepared_import,
@@ -34521,7 +34531,7 @@ fn eval_feature_kind(
     st: &mut ModelState,
     warning: &mut Option<String>,
     import_report: &mut Option<Arc<kernel::ImportReport>>,
-    repair: &mut Option<Arc<kernel::RepairReport>>,
+    work: &mut Option<Arc<WorkReport>>,
     heal: bool,
     prepared_meshes: Option<&PreparedMeshImport>,
     prepared_import: Option<&parallel::PreparedImport>,
@@ -36808,7 +36818,7 @@ fn eval_feature_kind(
             }
             Ok(())
         }
-        FeatureKind::MeshConvert { body, tolerance, method, repair } => {
+        FeatureKind::MeshConvert { body, tolerance, method, repair, faces, crease_angle } => {
             let tolerance = val(vals, tolerance, Kind::Length)?;
             let index = st.bodies.iter().position(|b| &b.name == body).ok_or_else(|| DocError::Unknown(format!("body `{body}`")))?;
             let source = st.bodies.get(index).ok_or_else(|| DocError::Unknown(format!("body `{body}`")))?;
@@ -36816,8 +36826,10 @@ fn eval_feature_kind(
                 return Err(DocError::Invalid("activate the mesh body's component before converting it".into()));
             }
             let (positions, triangles) = source.body.triangle_mesh().ok_or_else(|| DocError::Invalid("select a mesh body".into()))?;
-            // Repair first, when asked, then convert the repaired mesh by either method.
-            let repaired = if *repair { Some(repaired_mesh(positions, triangles)?) } else { None };
+            // Repair first, when asked, then convert the repaired mesh by any method. Patches need no
+            // closed mesh.
+            let open = *method == crate::MeshConvertMethod::Nurbs;
+            let repaired = if *repair { Some(repaired_mesh(positions, triangles, open)?) } else { None };
             let (positions, triangles) = match &repaired {
                 Some((positions, triangles)) => (positions.as_slice(), triangles.as_slice()),
                 None => (positions, triangles),
@@ -36838,6 +36850,18 @@ fn eval_feature_kind(
                     }
                     let converted = made.body.with_color(source.body.color());
                     crate::lineage::reconstructed_primitives_tool(converted, positions, triangles, tolerance)
+                }
+                crate::MeshConvertMethod::Nurbs => {
+                    let crease_angle = match crease_angle {
+                        Some(angle) => val(vals, angle, Kind::Angle)?,
+                        None => crate::mesh_patches::DEFAULT_CREASE_ANGLE,
+                    };
+                    let options = solidcraft_feature_mesh_fit::ops::mesh::CageOptions { faces: *faces, crease_angle, tolerance };
+                    let (converted, made) = crate::mesh_patches::convert(positions, triangles, &options)?;
+                    *warning = made.warning(*faces);
+                    *work = Some(Arc::new(WorkReport::MeshPatches(made)));
+                    let converted = converted.with_color(source.body.color());
+                    crate::lineage::mesh_patches_tool(converted, positions, triangles, tolerance, *faces, crease_angle)
                 }
             };
             // The solid takes the mesh's place, so the mesh's own name is free for it.
@@ -36904,7 +36928,7 @@ fn eval_feature_kind(
             *warning = repair_warning;
             let target = st.bodies.get_mut(index).ok_or_else(|| DocError::Unknown(format!("body `{body}`")))?;
             *target = result;
-            *repair = Some(Arc::new(report));
+            *work = Some(Arc::new(WorkReport::Repair(report)));
             Ok(())
         }
         FeatureKind::MeshImport { meshes, .. } => {

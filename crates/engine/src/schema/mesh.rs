@@ -1,11 +1,12 @@
-//! Contracts for the commands in `cmd/mesh.rs`. Convert Mesh replies with the plain feature
-//! reply, [`super::features::FeatureResult`]; Section Stack with [`MeshSectionStackResult`].
+//! Contracts for the commands in `cmd/mesh.rs`. Convert Mesh replies with the feature's reply and
+//! what its NURBS method made ([`MeshConvertResult`]); Section Stack with
+//! [`MeshSectionStackResult`].
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::sketch_session::SketchPlane;
-use super::types::{LengthExpr, StringList};
+use super::types::{AngleExpr, LengthExpr, StringList};
 
 /// How Convert Mesh finds the mesh's faces.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -18,10 +19,16 @@ pub enum MeshConvertMethodParam {
     /// `tolerance` (kept between 1e-5 and 1e-2 of the mesh's diagonal), and rebuild the solid on
     /// those surfaces; a face no primitive holds stays planar facets. One closed body only.
     Reconstruct,
+    /// Cover the whole mesh with smooth NURBS patches, for a scan or a sculpted shape: a grid of
+    /// four-sided faces is laid over the mesh, its smooth surface is fitted to it, and that surface
+    /// becomes the body's faces. A closed mesh gives a solid, one of several parts a solid of as
+    /// many lumps, an open mesh a surface body.
+    Nurbs,
 }
 
-/// Rebuild a closed mesh body as an editable solid, with a parametric feature in the timeline.
-/// The solid keeps the mesh body's name and colour.
+/// Rebuild a mesh body as an editable solid, with a parametric feature in the timeline. The mesh is
+/// to be closed, except for the `nurbs` method, which makes a surface body of an open one. The new
+/// body keeps the mesh body's name and colour.
 ///
 /// Whether the body exists and is a mesh, and whether the active component may edit it, stay the
 /// handler's to check. The kernel checks the tolerance's range when the feature evaluates, so an
@@ -34,7 +41,8 @@ pub struct MeshConvertParams {
     #[serde(default)]
     pub body: Option<String>,
     /// How far the rebuilt faces may stray from the mesh's triangles: a run of facets within it of
-    /// an arc becomes a cylinder. From 0.000001 mm to 1 mm. Default: 0.05 mm.
+    /// an arc becomes a cylinder. From 0.000001 mm to 1 mm. Default: 0.05 mm. The `nurbs` method
+    /// makes its body also where it cannot come within the tolerance, and says how far it is.
     #[serde(default)]
     pub tolerance: Option<LengthExpr>,
     /// How the faces are found. Default: `standard`.
@@ -43,10 +51,21 @@ pub struct MeshConvertParams {
     /// Repair the mesh first, without moving it: corners a hair apart made one, doubled facets and
     /// fins taken out, faces that meet part way along an edge split there, edges of more than two
     /// triangles left with two, every sheet turned outward, holes filled over their own corners,
-    /// loose debris taken out. A mesh the repair cannot close is refused, with the edges left.
+    /// loose debris taken out. A mesh the repair cannot close is refused, with the edges left; the
+    /// `nurbs` method refuses only one left with edges of more than two triangles.
     /// Default: false, the mesh as it is.
     #[serde(default)]
     pub repair: Option<bool>,
+    /// The `nurbs` method only: about how many patches to make, from 6 to 6000. Default: as few as
+    /// come within `tolerance`.
+    #[serde(default)]
+    #[schemars(range(min = 6, max = 6000))]
+    pub faces: Option<u32>,
+    /// The `nurbs` method only: an edge of the mesh whose two triangles turn by more than this stays
+    /// a sharp edge between patches, from 0 to 180 degrees; 180 keeps none sharp. Default: 30
+    /// degrees.
+    #[serde(default)]
+    pub crease_angle: Option<AngleExpr>,
     // Not `FeatureCommon`: the solid keeps the mesh body's name, so `body_name` and `body_names`
     // would do nothing. `participants` stays because `timeline.redefine` passes a feature's own
     // back.
@@ -165,6 +184,37 @@ pub struct MeshReduceParams {
     /// Existing participating bodies.
     #[serde(default)]
     pub participants: Option<StringList>,
+}
+
+/// The feature's reply, and what the `nurbs` method made.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MeshConvertResult {
+    #[serde(flatten)]
+    pub feature: super::features::FeatureResult,
+    /// Left out for the other methods.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nurbs: Option<MeshPatchesResult>,
+}
+
+/// What Convert Mesh's `nurbs` method made. The distances (mm) are the largest measured at samples
+/// of the mesh and of the surfaces: between the samples a place may be a little farther.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MeshPatchesResult {
+    /// Faces of the new body.
+    pub patches: usize,
+    /// Faces of the control cage they were made from.
+    pub cage_faces: usize,
+    /// The farthest a sample of the mesh is from the cage's smooth surface.
+    pub mesh_to_surface: f64,
+    /// The farthest a sample of that surface is from the mesh.
+    pub surface_to_mesh: f64,
+    /// The farthest a sample of that surface is from the patches.
+    pub patch_fit: f64,
+    /// The patches from the mesh: the larger of `mesh_to_surface` and `surface_to_mesh`, and
+    /// `patch_fit`.
+    pub deviation: f64,
+    /// Whether `deviation` is within the tolerance asked. If not, `warning` says what to change.
+    pub within_tolerance: bool,
 }
 
 /// Feature result with the requested and actual triangle counts.

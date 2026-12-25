@@ -576,6 +576,161 @@ fn a_convert_without_repair_saves_no_repair_field() {
     assert_eq!(saved_repair(&s), None, "designs keep the format older builds read");
 }
 
+/// The Convert Mesh feature as the design file has it.
+fn saved_convert(s: &Session) -> serde_json::Value {
+    serde_json::to_value(s.doc.features.iter().find(|f| matches!(&f.kind, FeatureKind::MeshConvert { .. })).unwrap()).unwrap()
+}
+
+/// The NURBS method's numbers in a reply agree with each other, with the body and with the
+/// warning, whatever the cage was.
+fn assert_nurbs_reply(s: &Session, reply: &serde_json::Value, tolerance: f64) {
+    let made = &reply["nurbs"];
+    let length = |key: &str| made[key].as_f64().filter(|v| *v >= 0.0).unwrap_or_else(|| panic!("{key}: {reply}"));
+    assert_eq!(made["patches"], s.model.state().body("Mesh").unwrap().body.face_count(), "{reply}");
+    assert!(made["cage_faces"].as_u64().unwrap() > 0, "{reply}");
+    let deviation = length("mesh_to_surface").max(length("surface_to_mesh")) + length("patch_fit");
+    assert!((length("deviation") - deviation).abs() < 1e-12, "{reply}");
+    assert_eq!(made["within_tolerance"], length("deviation") <= tolerance, "{reply}");
+    assert_eq!(reply["warning"].is_string(), length("deviation") > tolerance, "{reply}");
+    assert!(reply["warning"].as_str().is_none_or(|w| w.contains("measured at samples") && !w.contains("certif")), "{reply}");
+}
+
+/// A box of 10 x 20 x 30 mm: every edge of it turns by 90 degrees, so it stays sharp, and the flat
+/// sides stay flat. 6000 mm3, and 2 (10 x 20 + 10 x 30 + 20 x 30) = 2200 mm2.
+#[test]
+fn the_nurbs_method_makes_a_box_mesh_a_solid_of_the_same_box() {
+    let mut s = imported_box();
+    let reply = run(&mut s, "mesh.convert", json!({"body": "Mesh", "method": "nurbs", "crease_angle": "30 deg", "faces": 24, "name": "Patches"}));
+    assert_nurbs_reply(&s, &reply, 0.05);
+    let check = |s: &Session| {
+        assert_no_errors(s);
+        let state = s.model.state();
+        let solid = &state.body("Mesh").unwrap().body;
+        assert!(!solid.is_mesh() && !solid.is_surface() && solid.validity().is_empty());
+        assert_eq!(solid.color(), Some([0.2, 0.5, 0.8]));
+        let measured = solidcraft_kernel::measure(solid).unwrap();
+        assert!((measured.volume - 6000.).abs() < 1e-6, "{}", measured.volume);
+        assert!((measured.area - 2200.).abs() < 1e-6, "{}", measured.area);
+        let bounds = state.body("Mesh").unwrap().mesh().bounds();
+        assert!(bounds.min.dist(Vec3::ZERO) < 1e-6 && bounds.max.dist(Vec3::new(10., 20., 30.)) < 1e-6, "{bounds:?}");
+        let saved = saved_convert(s);
+        assert_eq!((&saved["method"], &saved["faces"], &saved["crease_angle"]), (&json!("nurbs"), &json!(24), &json!("30 deg")), "{saved}");
+    };
+    check(&s);
+    let names = |s: &Session| solidcraft_doc::naming::face_names(s.model.state().body("Mesh").unwrap()).as_ref().clone();
+    let cold = Session::new(Document::from_json(&s.doc.to_json()).unwrap());
+    check(&cold);
+    assert_eq!(names(&cold), names(&s), "the faces come in the same order and keep their names");
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.model.state().body("Mesh").unwrap().body.is_mesh());
+    run(&mut s, "edit.redo", json!({}));
+    check(&s);
+}
+
+/// An open mesh gives a surface body: a 10 mm cube without its top has five sides of 100 mm2.
+#[test]
+fn the_nurbs_method_makes_an_open_mesh_a_surface_body() {
+    let mut s = cube_mesh(|_, t| t.drain(6..12).for_each(drop));
+    let refused = s.execute("mesh.convert", &json!({"body": "Mesh"})).unwrap_err().to_string();
+    assert!(refused.contains("closed"), "{refused}");
+    let reply = run(&mut s, "mesh.convert", json!({"body": "Mesh", "method": "nurbs"}));
+    assert_nurbs_reply(&s, &reply, 0.05);
+    let saved = saved_convert(&s);
+    assert!(saved.get("faces").is_none() && saved.get("crease_angle").is_none(), "{saved}");
+    let state = s.model.state();
+    let open = &state.body("Mesh").unwrap().body;
+    assert!(open.is_surface() && !open.is_mesh());
+    let area = solidcraft_kernel::measure(open).unwrap().area;
+    assert!((area - 500.).abs() < 1e-6, "{area}");
+}
+
+/// Two cubes apart are one solid of two lumps, and a cube with a cube-shaped hollow in it keeps the
+/// hollow: 10 x 10 x 10 twice, and 1000 - 4 x 4 x 4.
+#[test]
+fn the_nurbs_method_keeps_the_parts_of_a_mesh() {
+    // The cube's corners and facets again: moved by `at` and scaled, turned inside out for a hollow.
+    let second = |at: f64, scale: f64, inward: bool| {
+        move |p: &mut Vec<f64>, t: &mut Vec<u32>| {
+            p.extend(p.clone().into_iter().map(|x| x * scale + at));
+            t.extend(t.clone().chunks(3).flat_map(|f| if inward { [f[0] + 8, f[2] + 8, f[1] + 8] } else { [f[0] + 8, f[1] + 8, f[2] + 8] }));
+        }
+    };
+    for (name, mut s, volume_mm3, lumps) in
+        [("apart", cube_mesh(second(20., 1., false)), 2000., 2), ("hollow", cube_mesh(second(3., 0.4, true)), 1000. - 64., 1)]
+    {
+        run(&mut s, "mesh.convert", json!({"body": "Mesh", "method": "nurbs"}));
+        assert_eq!(s.model.state().bodies.len(), 1, "{name}");
+        let solid = s.model.state().body("Mesh").unwrap().body.clone();
+        assert!(!solid.is_surface() && solid.validity().is_empty(), "{name}");
+        assert_eq!(solid.lumps().unwrap().len(), lumps, "{name}");
+        assert!((volume(&mut s) - volume_mm3).abs() < 1e-6, "{name}: {}", volume(&mut s));
+    }
+}
+
+/// An edge of three facets is no edge of a surface: refused with the option that puts it right. A
+/// mesh the repair leaves open is converted all the same.
+#[test]
+fn the_nurbs_method_asks_for_the_repair_of_a_mesh_that_is_no_surface() {
+    // A fin on the bottom front edge, out to a corner of its own.
+    let mut s = cube_mesh(|p, t| {
+        p.extend([5., -5., 0.]);
+        t.extend([0, 1, 8]);
+    });
+    let before = s.doc.to_json();
+    let refused = s.execute("mesh.convert", &json!({"body": "Mesh", "method": "nurbs"})).unwrap_err().to_string();
+    assert!(refused.contains("more than two triangles") && refused.contains("`repair: true`"), "{refused}");
+    assert_eq!(s.doc.to_json(), before);
+    run(&mut s, "mesh.convert", json!({"body": "Mesh", "method": "nurbs", "repair": true}));
+    assert!((volume(&mut s) - 1000.).abs() < 1e-6, "{}", volume(&mut s));
+
+    // The bottom alone, a flat sheet: the repair does not close it.
+    let mut sheet = cube_mesh(|_, t| t.truncate(6));
+    let refused = sheet.execute("mesh.convert", &json!({"body": "Mesh", "repair": true})).unwrap_err().to_string();
+    assert!(refused.contains("could not close the mesh"), "{refused}");
+    run(&mut sheet, "mesh.convert", json!({"body": "Mesh", "method": "nurbs", "repair": true}));
+    assert!(sheet.model.state().body("Mesh").unwrap().body.is_surface());
+}
+
+#[test]
+fn the_nurbs_methods_options_are_refused_out_of_range_and_with_another_method() {
+    let mut s = imported_box();
+    let before = s.doc.to_json();
+    for (params, why) in [
+        (json!({"faces": 12}), "`faces` is only for the nurbs method"),
+        (json!({"method": "reconstruct", "faces": 12}), "`faces` is only for the nurbs method"),
+        (json!({"method": "standard", "crease_angle": "20 deg"}), "`crease_angle` is only for the nurbs method"),
+        (json!({"method": "nurbs", "faces": 5}), "`faces` must be a whole number from 6 to 6000"),
+        (json!({"method": "nurbs", "faces": 6001}), "`faces` must be a whole number from 6 to 6000"),
+        (json!({"method": "nurbs", "faces": 12.5}), "`faces` must be a whole number from 6 to 6000"),
+        (json!({"method": "nurbs", "crease_angle": "181 deg"}), "crease angle"),
+        (json!({"method": "nurbs", "crease_angle": "-1 deg"}), "crease angle"),
+        (json!({"method": "nurbs", "crease_angle": "5 mm"}), "crease_angle"),
+        (json!({"method": "nurbs", "tolerance": "2 mm"}), "0.000001 to 1 mm"),
+        (json!({"method": "nurbs", "tolerance": 0}), "0.000001 to 1 mm"),
+        (json!({"method": "spline"}), "standard, reconstruct or nurbs"),
+    ] {
+        let mut params = params;
+        params["body"] = "Mesh".into();
+        let refused = s.execute("mesh.convert", &params).unwrap_err().to_string();
+        assert!(refused.contains(why), "{params}: {refused}");
+        assert_eq!(s.doc.to_json(), before, "{params}");
+    }
+}
+
+/// A design from before the NURBS method has neither of its fields; it opens to the same body and
+/// saves its conversion as it was.
+#[test]
+fn an_older_conversion_has_none_of_the_nurbs_fields_and_keeps_them_out() {
+    let mut s = imported_box();
+    run(&mut s, "mesh.convert", json!({"body": "Mesh", "tolerance": "0.01 mm"}));
+    let saved = saved_convert(&s);
+    assert!(["method", "faces", "crease_angle"].iter().all(|key| saved.get(key).is_none()), "{saved}");
+    let mut cold = Session::new(Document::from_json(&s.doc.to_json()).unwrap());
+    assert_eq!(saved_convert(&cold), saved);
+    assert_eq!(cold.model.state().body("Mesh").unwrap().body.face_count(), 6);
+    assert!((volume(&mut cold) - 6000.).abs() < 1e-6);
+}
+
 #[test]
 fn failed_mesh_conversions_leave_the_design_unchanged() {
     let mut s = imported_box();

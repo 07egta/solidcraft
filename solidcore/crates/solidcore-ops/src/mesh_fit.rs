@@ -1,15 +1,20 @@
 //! Convert Mesh's rebuild at the record boundary: a source triangle mesh fitted by the kernel
 //! ([`solidcore::mesh_reconstruction`]) and its solid written as a record, and a damaged source
-//! mesh repaired toward a closed one ([`crate::faceted_exchange::repair`]). This module converts
-//! positions on the way in and the solid on the way out; the fitting and certification are the
-//! kernel's.
+//! mesh repaired toward a closed one ([`crate::faceted_exchange::repair`]). Also the Forms cage of
+//! a mesh ([`solidcore::mesh_cage`]), closed or open, whose limit surface follows it. This module
+//! converts positions on the way in and the solid or the cage on the way out; the fitting and
+//! certification are the kernel's.
 
+use solidcore::mesh_cage;
+pub use solidcore::mesh_cage::{
+    Deviation as CageDeviation, Options as CageOptions, MAX_CAGE_FACES, MIN_CAGE_FACES,
+};
 use solidcore::mesh_reconstruction::{
     reconstruct_with_diagnostics, ReconstructionError, MAX_TRIANGLES,
 };
 pub use solidcore::mesh_reconstruction::{ReconstructionKind, FACE_ORDER_VERSION};
 use solidcore::SolidError;
-use solidcore_convert::vec3;
+use solidcore_convert::{record_vec3, vec3};
 use solidcore_record::{brep::Brep, Vec3};
 
 use crate::body::Body;
@@ -121,9 +126,122 @@ pub fn repair_mesh(
     })
 }
 
+/// A Forms control cage made from a mesh, whose Catmull-Clark limit surface follows it.
+#[derive(Clone, Debug)]
+pub struct MeshCage {
+    /// Its control points (mm).
+    pub points: Vec<Vec3>,
+    /// Its faces as cycles of point indices, wound as the mesh is.
+    pub faces: Vec<Vec<usize>>,
+    /// The sharpness (0 to 10) of its creased edges, by their ends, the smaller index first.
+    pub edge_creases: Vec<([usize; 2], f64)>,
+    /// The sharpness (0 to 10) of its creased points.
+    pub vertex_creases: Vec<(usize, f64)>,
+    /// How far its limit surface and the mesh are apart, measured at samples.
+    pub deviation: CageDeviation,
+    /// Whether that is within the tolerance asked.
+    pub within: bool,
+    /// How many cages were laid out and fitted.
+    pub rounds: usize,
+}
+
+/// Why a mesh gave no cage ([`cage_mesh`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum CageError {
+    /// An edge of the mesh has more than two triangles, or two wound against each other, which
+    /// [`repair_mesh`] may put right.
+    NotManifold,
+    /// Any other refusal, a cancellation included.
+    Failed(Error),
+}
+
+/// A quad control cage whose limit surface follows the mesh `triangles` over `positions`, closed
+/// or open and of any number of parts ([`mesh_cage::cage_of_mesh`]). It runs under the current
+/// cooperative cancellation context and `stop`, which is asked between the steps of the work.
+///
+/// # Errors
+/// [`CageError`]: an edge of more than two triangles or of two wound against each other; a
+/// malformed or too large mesh, options out of range, and cancellation.
+pub fn cage_mesh(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    options: &CageOptions,
+    stop: &dyn Fn() -> bool,
+) -> std::result::Result<MeshCage, CageError> {
+    let points: Vec<[f64; 3]> = positions.iter().map(|p| [p.x, p.y, p.z]).collect();
+    let ask = || {
+        if crate::cancel::is_cancelled() || stop() {
+            return Err(SolidError::Cancelled {
+                operation: "mesh cage",
+            });
+        }
+        Ok(())
+    };
+    let made =
+        mesh_cage::cage_of_mesh(&points, triangles, options, &ask).map_err(
+            |error| match error {
+                SolidError::InvalidInput { reason, .. } if reason == mesh_cage::NOT_MANIFOLD => {
+                    CageError::NotManifold
+                }
+                SolidError::InvalidInput { reason, .. } => {
+                    CageError::Failed(Error::Mesh(reason.into()))
+                }
+                other => CageError::Failed(crate::error::status(other)),
+            },
+        )?;
+    Ok(MeshCage {
+        points: made.cage.points.into_iter().map(record_vec3).collect(),
+        faces: made.cage.faces,
+        edge_creases: made.cage.edges.into_iter().collect(),
+        vertex_creases: made.cage.vertices.into_iter().collect(),
+        deviation: made.deviation,
+        within: made.within,
+        rounds: made.rounds,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mesh_cage_stops_when_asked_and_tells_a_crowded_edge_from_other_refusals() {
+        // A tetrahedron, and three facets on one edge.
+        let positions = [
+            Vec3::ZERO,
+            Vec3::new(1., 0., 0.),
+            Vec3::new(0., 1., 0.),
+            Vec3::new(0., 0., 1.),
+            Vec3::new(0., -1., 0.),
+        ];
+        let closed = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+        let crowded = [[0, 1, 2], [1, 0, 3], [0, 1, 4]];
+        let options = CageOptions {
+            faces: Some(MIN_CAGE_FACES),
+            crease_angle: 0.5,
+            tolerance: 0.1,
+        };
+        let run = |triangles: &[[u32; 3]], options: &CageOptions, stop: bool| {
+            cage_mesh(&positions, triangles, options, &|| stop)
+        };
+        assert!(run(&closed, &options, false).is_ok());
+        assert_eq!(
+            run(&closed, &options, true).unwrap_err(),
+            CageError::Failed(Error::Cancelled)
+        );
+        assert_eq!(
+            run(&crowded, &options, false).unwrap_err(),
+            CageError::NotManifold
+        );
+        let too_many = CageOptions {
+            faces: Some(MAX_CAGE_FACES + 1),
+            ..options
+        };
+        assert!(matches!(
+            run(&closed, &too_many, false),
+            Err(CageError::Failed(Error::Mesh(_)))
+        ));
+    }
 
     #[test]
     fn source_meshes_export_analytic_and_faceted_records() {

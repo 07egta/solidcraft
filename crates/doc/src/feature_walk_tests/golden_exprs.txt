@@ -775,6 +775,11 @@ mesh_convert
   inputs:
     Tolerance = mesh_convert.tolerance (Length)
   expressions: mesh_convert.tolerance
+mesh_convert_nurbs
+  inputs:
+    Tolerance = nurbs.tolerance (Length)
+    Crease Angle = nurbs.crease_angle (Angle)
+  expressions: nurbs.tolerance, nurbs.crease_angle
 mesh_reduce
 mesh_import
 repair

@@ -7,8 +7,10 @@ use solidcraft_geom::prelude::*;
 use solidcraft_kernel::form_services::form_subdivision::{converged_limit, crease_limit, smooth_limit};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod closest;
 mod regular;
 pub(super) mod root_grid;
+use closest::stopped;
 
 fn grid_samples_exceed_budget(roots: usize, width: usize) -> bool {
     roots.saturating_mul(width.saturating_mul(width)) > 500_000
@@ -319,14 +321,7 @@ impl Cage {
         }
         if self.faces.iter().any(|f| f.len() != 4) {
             self.validate()?;
-            let mut fit = self.step()?.fit_patches_with(tolerance, stars)?;
-            fit.root_basis = None;
-            let roots: Vec<_> = self.faces.iter().enumerate().flat_map(|(i, f)| std::iter::repeat_n(i, f.len())).collect();
-            for root in &mut fit.patch_roots {
-                *root = *roots.get(*root).ok_or_else(|| bad("invalid non-quad patch root"))?;
-            }
-            fit.subdivision_level += 1;
-            return Ok(fit);
+            return self.fit_quadrangulated(|quads| quads.fit_patches_with(tolerance, stars));
         }
         // Prefer a compact common root basis. Tiled fitting remains a bounded
         // fallback for cages whose interior detail needs more tensor controls.
@@ -343,6 +338,18 @@ impl Cage {
             return Ok(fit);
         }
         tiled
+    }
+    /// What `fit` makes of the quads one step makes of the cage's faces, with this cage's faces as
+    /// the patches' roots.
+    fn fit_quadrangulated(&self, fit: impl FnOnce(&Self) -> Result<Fit>) -> Result<Fit> {
+        let mut fit = fit(&self.step()?)?;
+        fit.root_basis = None;
+        let roots: Vec<_> = self.faces.iter().enumerate().flat_map(|(i, f)| std::iter::repeat_n(i, f.len())).collect();
+        for root in &mut fit.patch_roots {
+            *root = *roots.get(*root).ok_or_else(|| bad("invalid non-quad patch root"))?;
+        }
+        fit.subdivision_level += 1;
+        Ok(fit)
     }
     fn fit_tiled_patches(&self, tolerance: f64, levels: std::ops::RangeInclusive<usize>) -> Result<Fit> {
         let mut best = f64::INFINITY;

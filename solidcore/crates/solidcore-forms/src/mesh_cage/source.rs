@@ -15,6 +15,11 @@ use super::{bad, Ask, MAX_SOURCE_TRIANGLES};
 /// How often a loop over the mesh asks whether to go on.
 const ASK_EVERY: usize = 1 << 14;
 
+/// Why a mesh with an edge of more than two facets, or of two wound against each other, is
+/// refused. A caller with a mesh repair compares the reason with this to offer it.
+pub const NOT_MANIFOLD: &str =
+    "an edge of the mesh has more than two triangles, or two wound against each other";
+
 /// An edge of a [`SourceMesh`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceEdge {
@@ -162,16 +167,14 @@ impl SourceMesh {
     /// Whether every edge has two facets.
     #[must_use]
     pub fn closed(&self) -> bool {
-        self.edges.iter().all(|e| e.facets.iter().all(Option::is_some))
+        self.edges
+            .iter()
+            .all(|e| e.facets.iter().all(Option::is_some))
     }
 }
 
 /// The edges of `facets` with the facets beside each.
-fn edges_of(
-    facets: &[[usize; 3]],
-    normals: &[Vec3],
-    crease_angle: f64,
-) -> Result<Vec<SourceEdge>> {
+fn edges_of(facets: &[[usize; 3]], normals: &[Vec3], crease_angle: f64) -> Result<Vec<SourceEdge>> {
     let mut beside: BTreeMap<[usize; 2], [Option<usize>; 2]> = BTreeMap::new();
     for (f, &[a, b, c]) in facets.iter().enumerate() {
         for [from, to] in [[a, b], [b, c], [c, a]] {
@@ -180,9 +183,7 @@ fn edges_of(
                 .or_insert([None; 2]);
             let slot = if from < to { first } else { second };
             if slot.replace(f).is_some() {
-                return Err(bad(
-                    "an edge of the mesh has more than two triangles, or two wound against each other: repair the mesh first",
-                ));
+                return Err(bad(NOT_MANIFOLD));
             }
         }
     }

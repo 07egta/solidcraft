@@ -28,7 +28,7 @@ use std::sync::{
 
 use solidcraft_kernel as kernel;
 
-use super::{CacheEntry, EvalCache, FeatureResult, KeptSlot, ModelBody, ModelState};
+use super::{CacheEntry, EvalCache, FeatureResult, KeptSlot, ModelBody, ModelState, WorkReport};
 
 /// The evaluation's loop state just before a feature was evaluated: what a refusal of its check
 /// puts back before evaluating it again.
@@ -59,7 +59,7 @@ pub(super) struct Failure {
     pub error: kernel::KernelError,
     pub warning: Option<String>,
     pub import_report: Option<Arc<kernel::ImportReport>>,
-    pub repair: Option<Arc<kernel::RepairReport>>,
+    pub work: Option<Arc<WorkReport>>,
     pub ms: f64,
 }
 
@@ -494,7 +494,7 @@ impl Checks {
             0,
             0,
             Saved::default(),
-            Failure { error: kernel::KernelError::Failed("test check".into()), warning: None, import_report: None, repair: None, ms: 0.0 },
+            Failure { error: kernel::KernelError::Failed("test check".into()), warning: None, import_report: None, work: None, ms: 0.0 },
             move || loop {
                 if stop.is_stopped() {
                     return Err(kernel::KernelError::Failed("the check was stopped".into()));
@@ -668,7 +668,7 @@ mod tests {
     }
 
     fn failure() -> Failure {
-        Failure { error: KernelError::Failed(String::new()), warning: Some("kept".into()), import_report: None, repair: None, ms: 1.0 }
+        Failure { error: KernelError::Failed(String::new()), warning: Some("kept".into()), import_report: None, work: None, ms: 1.0 }
     }
 
     fn entry(key: u64) -> CacheEntry {
@@ -677,7 +677,7 @@ mod tests {
             error_code: None,
             warning: None,
             import_report: None,
-            repair: None,
+            work: None,
             lost_projections: None,
             ms: 0.0,
             state: Arc::new(ModelState::default()),

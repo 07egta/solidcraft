@@ -1,6 +1,7 @@
 //! Meshes fitted and repaired ([`MeshFit`]): a closed source triangle mesh rebuilt as a solid,
 //! of certified planes and cylinders or of its own facets, and a damaged source mesh repaired
-//! toward a closed one. General to any kernel: which method a feature asks for, and what it says
+//! toward a closed one. Also the Forms cage of any triangle mesh, closed or open, whose limit
+//! surface follows it. General to any kernel: which method a feature asks for, and what it says
 //! when a mesh is refused, is the application's.
 
 use std::borrow::Cow;
@@ -98,12 +99,65 @@ pub struct MeshRepair {
     pub report: MeshRepairReport,
 }
 
+/// The fewest faces [`CageOptions::faces`] may ask for.
+pub const MIN_CAGE_FACES: usize = 6;
+
+/// The most faces a cage made from a mesh has.
+pub const MAX_CAGE_FACES: usize = 6_000;
+
+/// What a cage made from a mesh ([`MeshFit::cage_mesh`]) is made to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CageOptions {
+    /// About how many faces the cage has, [`MIN_CAGE_FACES`] to [`MAX_CAGE_FACES`]. `None`: as few
+    /// as bring its limit surface within the tolerance.
+    pub faces: Option<usize>,
+    /// An edge whose two triangles turn by more than this (radians, 0 to π) stays sharp.
+    pub crease_angle: f64,
+    /// How far the limit surface and the mesh may be apart (mm).
+    pub tolerance: f64,
+}
+
+/// How far a cage's limit surface and its mesh are apart (mm), at the samples measured.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CageDeviation {
+    /// The farthest a sample of the mesh is from the limit surface.
+    pub mesh_to_surface: f64,
+    /// The farthest a sample of the limit surface is from the mesh.
+    pub surface_to_mesh: f64,
+    /// The root mean square over both.
+    pub rms: f64,
+}
+
+/// A Catmull-Clark control cage made from a mesh ([`MeshFit::cage_mesh`]).
+#[derive(Clone, Debug)]
+pub struct MeshCage {
+    /// Its control points (mm).
+    pub points: Vec<Vec3>,
+    /// Its faces as cycles of point indices, wound as the mesh is: quads, and a few of other
+    /// sides.
+    pub faces: Vec<Vec<usize>>,
+    /// The sharpness (0 to 10) of its creased edges, by their ends, the smaller index first.
+    pub edge_creases: Vec<([usize; 2], f64)>,
+    /// The sharpness (0 to 10) of its creased points.
+    pub vertex_creases: Vec<(usize, f64)>,
+    /// How far its limit surface and the mesh are apart, measured at samples.
+    pub deviation: CageDeviation,
+    /// Whether that is within the tolerance asked.
+    pub within: bool,
+    /// How many cages were laid out and fitted.
+    pub rounds: usize,
+}
+
 /// Why a kernel gave no fitted or repaired mesh ([`MeshFit`]), in the kernel's own words.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MeshFitError {
     /// The work was cancelled.
     #[error("{0}")]
     Cancelled(Cow<'static, str>),
+    /// An edge of the mesh has more than two triangles, or two wound against each other, which
+    /// [`MeshFit::repair_mesh`] may put right.
+    #[error("{0}")]
+    NotManifold(Cow<'static, str>),
     /// The mesh was refused, or the kernel failed while fitting or repairing it.
     #[error("{0}")]
     Failed(Cow<'static, str>),
@@ -127,4 +181,16 @@ pub trait MeshFit: Backend {
     /// # Errors
     /// [`MeshFitError`]: a malformed or too large mesh, and cancellation.
     fn repair_mesh(&self, positions: &[Vec3], triangles: &[[u32; 3]], stop: &dyn Fn() -> bool) -> Result<MeshRepair, MeshFitError>;
+
+    /// The Forms cage of the source mesh `triangles` over `positions`, closed or open and of any
+    /// number of parts, under the kernel's cancellation and `stop`, the stop of the work it runs
+    /// under, asked between the steps of the work. The cage is given with its measured distance
+    /// from the mesh also where that is past the tolerance.
+    ///
+    /// # Errors
+    /// [`MeshFitError`]: a mesh that is not a surface along one of its edges
+    /// ([`MeshFitError::NotManifold`]), a malformed or too large one, options out of range, and
+    /// cancellation.
+    fn cage_mesh(&self, positions: &[Vec3], triangles: &[[u32; 3]], options: &CageOptions, stop: &dyn Fn() -> bool)
+    -> Result<MeshCage, MeshFitError>;
 }

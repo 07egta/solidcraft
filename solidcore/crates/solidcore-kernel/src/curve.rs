@@ -41,6 +41,7 @@ pub mod length_bound;
 pub mod line;
 pub(crate) mod native_affine;
 pub mod offset_curve;
+pub mod own_parameter;
 pub mod parabola;
 pub mod path;
 pub mod plane_of;

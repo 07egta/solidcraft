@@ -42,7 +42,7 @@ const OP: &str = "nurbs::crv_reduce::reduce_to_points";
 
 /// The tangent angle (the sine of it, for the small angles that matter) past which the two sides
 /// of a joint held `degree` times meet at a corner, not a smooth join a knot may be taken out of.
-const CORNER: f64 = 1e-3;
+pub(crate) const CORNER: f64 = 1e-3;
 
 /// What [`reduce_to_points`] came to.
 #[derive(Clone, Debug)]

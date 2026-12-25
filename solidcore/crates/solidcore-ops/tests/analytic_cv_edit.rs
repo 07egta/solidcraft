@@ -2,8 +2,7 @@
 //! surface's exact NURBS form (the kernel's `editable_sheet`), a rational net; a moved CV keeps
 //! its weight, every other CV and weight stays where it was, and the points that are one point
 //! (a seam's twins, a pole's row) move together, so a closed surface comes back closed, with one
-//! seam edge. A rational net is not rebuilt: the kernel has no certified bound for a rational
-//! surface's refit.
+//! seam edge. The sheet's `rebuild` takes no rational net (`edit_faces` does: tests/face_cvs.rs).
 
 #![allow(
     clippy::unwrap_used,

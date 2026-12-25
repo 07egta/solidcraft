@@ -51,6 +51,7 @@ use crate::nurbs::crv_basic::Curve as NurbCurve;
 use crate::nurbs::knots::Side as Span;
 use crate::nurbs::math::CPoint;
 use crate::nurbs::srf_basic::{Direction, Surface as NurbSurface};
+use crate::nurbs::srf_rebuild::exact_poles;
 use crate::nurbs::srf_tool::p1::split;
 use crate::query::brep as qbrep;
 use crate::surface::surface::p4::NoObject;
@@ -689,26 +690,44 @@ pub fn continuity_over_surfaces(
 /// at the start of `closes`. Each half meets the seam on one side only, so the drop of a seam
 /// point lands on that side: the first half at its start, the second at its end.
 ///
+/// The surface may be rational: its halves and the seam keep its weights, and everything is
+/// measured on the points, normals and curvatures they give, so two boundary rows that are one
+/// curve but for a common factor of their weights are one seam. An end of the seam where the
+/// surface closes to one point (a ball's pole, a cone's apex: [`exact_poles`]) has no direction
+/// across the seam, and its station is left out.
+///
 /// # Errors
 ///
-/// [`SolidError::InvalidInput`] for a rational surface, [`Direction::UV`], knots that do
+/// [`SolidError::InvalidInput`] for a weight that is not positive, [`Direction::UV`], knots that do
 /// not fit the net, or a domain of no length; those of the split and of
-/// [`continuity_over_surfaces`].
+/// [`continuity_on_surfaces`].
 pub fn closed_seam_along(
     k: &Kernel,
     surface: &NurbSurface,
     closes: Direction,
     stations: usize,
 ) -> Result<Vec<ContinuityStation>> {
-    if surface.is_rational() {
+    if surface.is_rational() && !surface.rows().flatten().all(|c| c.w > 0.0) {
         return Err(SolidError::invalid_input(
             OP,
-            "a rational surface's closed seam",
+            "a closed seam of a surface with a weight that is not positive",
         ));
     }
-    let (closing, running, degree) = match closes {
-        Direction::U => (surface.u_knots(), surface.v_knots(), surface.q()),
-        Direction::V => (surface.v_knots(), surface.u_knots(), surface.p()),
+    // whether the surface closes to one point at each end of the seam
+    let [u_start, v_start, u_end, v_end] = exact_poles(surface).map(|p| p.is_some());
+    let (closing, running, degree, poles) = match closes {
+        Direction::U => (
+            surface.u_knots(),
+            surface.v_knots(),
+            surface.q(),
+            [v_start, v_end],
+        ),
+        Direction::V => (
+            surface.v_knots(),
+            surface.u_knots(),
+            surface.p(),
+            [u_start, u_end],
+        ),
         Direction::UV => {
             return Err(SolidError::invalid_input(
                 OP,
@@ -743,14 +762,28 @@ pub fn closed_seam_along(
         Surface::from(BSplineSurface::from_gw_nurb(&second)),
     ];
     let [h0, h1] = &halves;
-    continuity_over_surfaces(
-        k,
-        &curve,
-        Extent1d::from_min_max(c, d),
-        [0.0, 1.0],
-        [(h0, 1.0), (h1, 1.0)],
-        stations,
-    )
+    let interval = Extent1d::from_min_max(c, d);
+    // continuity_over_surfaces over the whole seam, but for a station at a pole, whose feet
+    // would also mislead the next station's drops
+    let [at_start, at_end] = poles;
+    let mut out = Vec::new();
+    let mut guess: [Option<Point2>; 2] = [None, None];
+    for f in fractions(stations, false) {
+        if (at_start && f <= 0.0) || (at_end && f >= 1.0) {
+            continue;
+        }
+        let sides = [(h0, 1.0), (h1, 1.0)];
+        let Some(m) = continuity_on_surfaces(k, &curve, interval.evaluate(f), sides, guess)? else {
+            continue;
+        };
+        guess = [Some(m.uv[0]), Some(m.uv[1])];
+        out.push(ContinuityStation {
+            edge_fraction: f,
+            measure: m,
+            normal_angle_deg: m.normal_angle.to_degrees(),
+        });
+    }
+    Ok(out)
 }
 
 /// The parts of a seam that [`seam_normal_angle`] reads (fractions of its interval), each
@@ -1119,5 +1152,163 @@ mod tests {
             );
         }
         assert!(closed_seam_along(&k, &closed_tube(3), Direction::UV, 9).is_err());
+    }
+
+    /// A surface on quadratic rational sections closed in u: section `j` of `along` (degree
+    /// `along - 1` along v, one span) is the closed row `row(j)` of plain points and weights, of as
+    /// many quadratic pieces as it holds.
+    fn closed_rational(along: usize, row: impl Fn(usize) -> Vec<([f64; 3], f64)>) -> NurbSurface {
+        let sections: Vec<Vec<([f64; 3], f64)>> = (0..along).map(row).collect();
+        let around = sections[0].len();
+        let rows: Vec<Vec<CPoint>> = (0..around)
+            .map(|i| {
+                sections
+                    .iter()
+                    .map(|s| {
+                        let ([x, y, z], w) = s[i];
+                        CPoint::new(x * w, y * w, z * w, w)
+                    })
+                    .collect()
+            })
+            .collect();
+        let pieces = (around - 1) / 2;
+        let mut knots = vec![0.0; 3];
+        for i in 1..pieces {
+            knots.extend([i as f64; 2]);
+        }
+        knots.extend([pieces as f64; 3]);
+        let mut across = vec![0.0; along];
+        across.extend(vec![1.0; along]);
+        NurbSurface::new(rows, 2, along - 1, knots, across).unwrap()
+    }
+
+    /// The nine points and weights of a circle of radius `r` at height `z`, from +x round to +x.
+    fn circle(r: f64, z: f64) -> Vec<([f64; 3], f64)> {
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        [
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [-1.0, -1.0],
+            [0.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 0.0],
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, [x, y])| ([r * x, r * y, z], if i % 2 == 1 { half } else { 1.0 }))
+        .collect()
+    }
+
+    /// Each station of a smooth seam: no gap, no angle, and the curvature `kappa` gives at the
+    /// station's point on both sides.
+    fn smooth(stations: &[ContinuityStation], kappa: impl Fn(Point3) -> f64) {
+        for st in stations {
+            let m = &st.measure;
+            assert!(m.gap < 1e-9 && m.normal_angle < 1e-7, "{st:?}");
+            for c in m.curvatures {
+                assert!((c.abs() - kappa(m.point)).abs() < 1e-7, "{st:?}");
+            }
+            assert!(m.jumps[0] < 1e-7, "{st:?}");
+        }
+    }
+
+    /// A cylinder of radius 2, its circle the exact quadratic form: every station of its seam, the
+    /// line at `(2, 0)`, has gap 0, angle 0 and curvature 1/2 on both sides. The same cylinder
+    /// with point `i` round it given `1.25^i` times its weight is the same surface on other
+    /// parameters (each quadratic piece of it: a projective change of its parameter), its two ends
+    /// one line whose weights differ by `1.25^8`: the same answer.
+    #[test]
+    fn a_rational_cylinder_s_seam_is_smooth_whatever_its_ends_weights() {
+        let k = Kernel::new(&KernelOptions::default());
+        for factor in [1.0_f64, 1.25] {
+            let tube = closed_rational(2, |j| {
+                let mut row = circle(2.0, 3.0 * j as f64);
+                for (i, (_, w)) in row.iter_mut().enumerate() {
+                    *w *= factor.powi(i as i32);
+                }
+                row
+            });
+            let seam = closed_seam_along(&k, &tube, Direction::U, 9).unwrap();
+            assert_eq!(seam.len(), 9);
+            smooth(&seam, |p| {
+                assert!((p - Point3::new(2.0, 0.0, p.z)).length() < 1e-12, "{p:?}");
+                0.5
+            });
+        }
+    }
+
+    /// A ball of radius 2: its seam is a half circle through both poles, whose own weights vary, so
+    /// each station's point is on the ball only on the true rational curve. The poles, where the
+    /// surface closes to a point, are left out; every other station is smooth, curvature 1/2. A
+    /// cone from radius 3 at `z = 0` to its apex at `z = 4`: the apex is left out, and across the
+    /// ruling the curvature at radius `ρ` is `cos a / ρ`, `a` the half angle: `cos a = 4 / 5`.
+    #[test]
+    fn a_seam_is_not_measured_where_the_surface_closes_to_a_point() {
+        let k = Kernel::new(&KernelOptions::default());
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        // the meridian's lower quarter then its upper one: two surfaces, each with one pole
+        for up in [-1.0, 1.0] {
+            let ball = closed_rational(3, |j| {
+                let (r, z) = [(2.0, 0.0), (2.0, 2.0 * up), (0.0, 2.0 * up)][j];
+                let mut row = circle(r, z);
+                if j == 1 {
+                    for (_, w) in &mut row {
+                        *w *= half;
+                    }
+                }
+                row
+            });
+            let seam = closed_seam_along(&k, &ball, Direction::U, 9).unwrap();
+            assert_eq!(seam.len(), 8);
+            assert!(seam.iter().all(|s| s.edge_fraction < 1.0));
+            smooth(&seam, |p| {
+                assert!(
+                    ((p - Point3::new(0.0, 0.0, 0.0)).length() - 2.0).abs() < 1e-12,
+                    "{p:?}"
+                );
+                0.5
+            });
+        }
+        let cone = closed_rational(2, |j| circle([3.0, 0.0][j], [0.0, 4.0][j]));
+        let seam = closed_seam_along(&k, &cone, Direction::U, 9).unwrap();
+        assert_eq!(seam.len(), 8);
+        smooth(&seam, |p| 0.8 / p.x);
+    }
+
+    /// A quarter circle of radius 1 from `(1, 0)` to `(0, 1)` closed by its chord, drawn up along
+    /// z: at the seam, `(1, 0)`, the chord arrives along `(1, -1)` and the arc leaves along
+    /// `(0, 1)`, a turn of 135 degrees, which is the angle between the normals; the arc's side has
+    /// curvature 1 and the chord's 0.
+    #[test]
+    fn a_rational_seam_with_a_corner_reads_its_angle() {
+        let k = Kernel::new(&KernelOptions::default());
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let bow = closed_rational(2, |j| {
+            let z = 2.0 * j as f64;
+            vec![
+                ([1.0, 0.0, z], 1.0),
+                ([1.0, 1.0, z], half),
+                ([0.0, 1.0, z], 1.0),
+                ([0.5, 0.5, z], 1.0),
+                ([1.0, 0.0, z], 1.0),
+            ]
+        });
+        let seam = closed_seam_along(&k, &bow, Direction::U, 5).unwrap();
+        assert_eq!(seam.len(), 5);
+        for st in &seam {
+            assert!(st.measure.gap < 1e-9, "{st:?}");
+            assert!((st.normal_angle_deg - 135.0).abs() < 1e-6, "{st:?}");
+            let [arc, chord] = st.measure.curvatures;
+            assert!(
+                (arc.abs() - 1.0).abs() < 1e-9 && chord.abs() < 1e-9,
+                "{st:?}"
+            );
+        }
+        let mut bad = bow;
+        bad.cpt_mut(1, 0).unwrap().w = -half;
+        assert!(closed_seam_along(&k, &bad, Direction::U, 5).is_err());
     }
 }

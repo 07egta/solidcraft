@@ -16,17 +16,18 @@
 
 use solidcore::nurbs::srf_deviation::patch_points;
 use solidcore::nurbs::srf_rebuild::{knots_onto, uniform_on};
+use solidcore_ops::boolean::{boolean, BooleanOp};
 use solidcore_ops::continuity::ContinuityTolerances;
 use solidcore_ops::stitch::{open_edges, sew};
 use solidcore_ops::surface_cvs::{
-    edit_faces, face_net, falloff_weight, move_face_cvs, move_face_net, tied_points, EdgeKind,
-    EditLimits, EditRefusal, EditReport, FacePoint, FaceRebuild, Falloff, Net, NetRefusal, Picks,
-    SeamMismatch, Shape, EDIT_MAX_SAMPLES, REBUILD_MAX_SAMPLES,
+    edit_faces, face_net, falloff_weight, fit_faces, move_face_cvs, move_face_net, tied_points,
+    EdgeKind, EditLimits, EditRefusal, EditReport, FaceFit, FacePoint, FaceRebuild, Falloff, Net,
+    NetRefusal, NetShape, Picks, SeamMismatch, Shape, EDIT_MAX_SAMPLES, REBUILD_MAX_SAMPLES,
 };
 use solidcore_ops::sweep::{extrude, loft, Curve as Curve3, DraftCorner};
 use solidcore_ops::{
-    blend_ordered, make_box, make_cone, make_cylinder, Blend, BlendOptions, Body, CheckLevel,
-    Corners, Error,
+    blend_ordered, make_box, make_cone, make_cylinder, make_sphere, make_torus, Blend,
+    BlendOptions, Body, CheckLevel, Corners, Error,
 };
 use solidcore_record::brep::{Brep, Curve, Curve2, Edge, Loop, Surface};
 
@@ -913,12 +914,12 @@ fn a_rebuild_s_arguments_are_refused_before_it_runs() {
         edit_faces(&r, &five, &limits),
         Err(EditRefusal::TooManySamples { max, .. }) if max == EDIT_MAX_SAMPLES
     ));
-    let boxed = record(&make_box([0.0; 3], [1.0, 2.0, 3.0]).unwrap());
+    // a face past the record's list is named
     assert_eq!(
-        edit_faces(&boxed, &[ok], &limits),
+        edit_faces(&r, &[FaceRebuild { face: 7, ..ok }], &limits),
         Err(EditRefusal::Net {
-            face: 0,
-            why: NetRefusal::NotSpline { kind: "plane" }
+            face: 7,
+            why: NetRefusal::NoFace { face: 7, faces: 2 }
         })
     );
 }
@@ -2458,4 +2459,520 @@ fn an_edit_face_flattens_a_round_into_its_chamfer_and_the_ends_follow() {
     {
         assert_eq!(a.surface, b.surface);
     }
+}
+
+/// `r` with face `face`'s label dropped: the face on its NURBS form alone, as a file that names no
+/// analytic surface gives it. The surface, its parameters and the pcurves are the same.
+fn as_its_spline(mut r: Brep, face: usize) -> Brep {
+    let f = &mut r.faces[face];
+    f.surface = f.nurbs.take().expect("a face with its NURBS form");
+    r
+}
+
+/// The direction (0: u, 1: v) a quarter-arc net runs round in: the one of degree 2.
+fn round_way(net: &Net) -> usize {
+    usize::from(net.degree[0] != 2)
+}
+
+/// Degrees and spans with `round` in direction `way` and `other` across it.
+fn along_and_across(
+    way: usize,
+    round: (usize, usize),
+    other: (usize, usize),
+) -> ([usize; 2], [usize; 2]) {
+    if way == 0 {
+        ([round.0, other.0], [round.1, other.1])
+    } else {
+        ([other.0, round.0], [other.1, round.1])
+    }
+}
+
+/// A solid cylinder (radius 5, height 10), its side a cylinder with its NURBS form, and again as
+/// that rational B-spline alone, the side rebuilt as a cubic round it and a line along it: the
+/// same face comes back both ways, polynomial, each cap following its rim in its own plane, the
+/// seam one curve, and the solid still one. No point of the side moved more than its bound, so
+/// the volume moved by at most that times the side's area, taken at the larger radius:
+/// `2π (r + bound) h bound`.
+///
+/// How close it comes: the four rational quarters join with one velocity but not one second
+/// derivative. For a unit quarter `z(t) = (1 + a t) / (1 + ā t)`, `a = e^(iπ/4) - 1`,
+/// `z'' = -2 ā (a - ā) / (1 + ā t)³`, whose part along the tangent is `2 √2 (1 - 1/√2) = 0.83` at
+/// a quarter's start and minus that at its end: a jump `J = 1.66`. A cubic spline's second
+/// derivative has no jump; carried over in a ramp across the two spans of length `h` (in
+/// quarters) beside the joint, it keeps the slope past them and puts the value off by
+/// `J (2h)³ / 12h - J h² / 2 = J h² / 6`. With 8 spans a quarter that is `r J h² / 6 = 0.0216`.
+#[test]
+fn a_solid_cylinder_s_side_is_rebuilt_with_its_caps_following() {
+    let (radius, height) = (5.0, 10.0);
+    let labelled = record(&make_cylinder([0.0, 0.0, 0.0], radius, height).unwrap());
+    let f = side(&labelled);
+    let mut made = Vec::new();
+    for r in [labelled.clone(), as_its_spline(labelled, f)] {
+        let asked = rebuild_as(&r, f, |n| along_and_across(round_way(n), (3, 32), (1, 1)));
+        let limits = EditLimits {
+            tolerance: 0.0216,
+            keep: Some(keep()),
+        };
+        let (after, report) = edit_faces(&r, &[asked], &limits).unwrap();
+        let bound = report.faces[0].bound;
+        assert!(bound > 1e-4 && bound <= 0.0216, "{bound}");
+        assert!(
+            matches!(after.faces[f].surface, Surface::Spline { .. }),
+            "{:?}",
+            after.faces[f].surface
+        );
+        assert_eq!(
+            [
+                kind_count(&report, EdgeKind::Followed),
+                kind_count(&report, EdgeKind::Seam)
+            ],
+            [2, 1],
+            "{report:?}"
+        );
+        // each rim's points are in its cap's plane
+        let net = face_net(&after, f).unwrap();
+        assert!(net
+            .points
+            .iter()
+            .all(|p| p[2].abs() <= 1e-12 || (p[2] - height).abs() <= 1e-12));
+        let body = holds_its_record(&r, &after, f);
+        let v = body.volume(1e-9).unwrap();
+        let v0 = std::f64::consts::PI * radius * radius * height;
+        let most = std::f64::consts::TAU * (radius + bound) * height * bound;
+        assert!((v - v0).abs() <= most, "{v} {v0} {most}");
+        // a tolerance the refit misses is refused with the bound
+        let tight = EditLimits {
+            tolerance: 1e-6,
+            keep: None,
+        };
+        match edit_faces(&r, &[asked], &tight).unwrap_err() {
+            EditRefusal::PastTolerance { face, bound: b } => assert_eq!((face, b), (f, bound)),
+            other => panic!("{other:?}"),
+        }
+        made.push(after);
+    }
+    assert_eq!(made[0], made[1]);
+}
+
+/// How many edges of `report` took `kind`.
+fn kind_count(report: &EditReport, kind: EdgeKind) -> usize {
+    report.edges.iter().filter(|e| e.kind == kind).count()
+}
+
+/// A box of 1 by 2 by 3 with each face rebuilt in turn, two spans of degree 3 one way and three of
+/// degree 2 the other: a plane is one of every such space's surfaces, so it comes back the plane
+/// itself to rounding (some thousand roundings, 1.1e-16 each, of coordinates up to 3); its four edges, lines of the space, are held, so no edge, vertex or other
+/// face changes at all; and the volume is 6.
+#[test]
+fn a_box_s_face_rebuilt_is_the_same_plane() {
+    let r = record(&make_box([0.0; 3], [1.0, 2.0, 3.0]).unwrap());
+    let limits = EditLimits {
+        tolerance: 1e-9,
+        keep: Some(keep()),
+    };
+    for face in 0..6 {
+        let asked = FaceRebuild {
+            face,
+            degree: [3, 2],
+            spans: [2, 3],
+        };
+        let (after, report) = edit_faces(&r, &[asked], &limits).unwrap();
+        assert_eq!(
+            [report.faces[0].before, report.faces[0].after],
+            [
+                NetShape {
+                    degree: [1, 1],
+                    count: [2, 2]
+                },
+                NetShape {
+                    degree: [3, 2],
+                    count: [5, 5]
+                }
+            ]
+        );
+        assert!(report.faces[0].bound < 1e-12, "{report:?}");
+        assert_eq!(kind_count(&report, EdgeKind::Held), 4, "{report:?}");
+        assert_eq!((&after.edges, &after.vertices), (&r.edges, &r.vertices));
+        for (g, (was, now)) in r.faces.iter().zip(&after.faces).enumerate() {
+            assert_eq!(was == now, g != face, "face {g}");
+        }
+        let body = holds_its_record(&r, &after, face);
+        assert!((body.volume(1e-12).unwrap() - 6.0).abs() < 1e-9);
+    }
+    // all six at once, one degree and span count everywhere: each edge between two of them
+    let all: Vec<FaceRebuild> = (0..6)
+        .map(|face| FaceRebuild {
+            face,
+            degree: [2, 2],
+            spans: [2, 2],
+        })
+        .collect();
+    let (after, report) = edit_faces(&r, &all, &limits).unwrap();
+    assert_eq!(kind_count(&report, EdgeKind::Inner), 12, "{report:?}");
+    assert!(report.faces.iter().all(|f| f.bound < 1e-12), "{report:?}");
+    let (body, _) = Body::from_record(&after, false).unwrap();
+    body.check_solid().unwrap();
+    assert!((body.volume(1e-12).unwrap() - 6.0).abs() < 1e-9);
+}
+
+/// A cone's frustum (radius 3 at its base, 1 at its top, height 4), a ball of radius 2 and a ring
+/// torus (5 and 2), each one's curved face rebuilt as cubics with 4 or 8 spans a quarter. The
+/// error of a quarter's joints, `J h² / 6` of the circle's radius ([`a_solid_cylinder_s_side_is_
+/// rebuilt_with_its_caps_following`]), adds up over the two directions: the frustum `3 J / 384 =
+/// 0.013`; the ball `2 (2 J / 96) = 0.0692`; the torus, 7 at its widest and 2 round its tube,
+/// `9 J / 96 = 0.156`. Each solid stays one, its closed ways one seam each, and its volume (the
+/// frustum's `π h (R² + R r + r²) / 3`, the ball's `4 π r³ / 3`, the torus's `2 π² R r²`) moved by at
+/// most the bound times the area of the surface a bound farther out. The ball's poles stay the
+/// very points they were.
+#[test]
+fn a_cone_a_ball_and_a_torus_are_rebuilt() {
+    use std::f64::consts::PI;
+    let frustum = |r1: f64, r2: f64, h: f64| PI * h * (r1 * r1 + r1 * r2 + r2 * r2) / 3.0;
+    let slant = 20.0_f64.sqrt();
+    #[allow(clippy::type_complexity)]
+    let cases: [(
+        Brep,
+        [usize; 2],
+        [usize; 2],
+        f64,
+        usize,
+        f64,
+        &dyn Fn(f64) -> f64,
+    ); 3] = [
+        (
+            record(&make_cone([0.0; 3], 3.0, 1.0, 4.0).unwrap()),
+            [3, 1],
+            [32, 1],
+            0.013,
+            1,
+            frustum(3.0, 1.0, 4.0),
+            &|b| PI * (4.0 + 2.0 * b) * slant * b,
+        ),
+        (
+            record(&make_sphere([0.0; 3], 2.0).unwrap()),
+            [3, 3],
+            [16, 8],
+            0.0692,
+            1,
+            4.0 / 3.0 * PI * 8.0,
+            &|b| 4.0 * PI * (2.0 + b) * (2.0 + b) * b,
+        ),
+        (
+            record(&make_torus([0.0; 3], 5.0, 2.0).unwrap()),
+            [3, 3],
+            [16, 16],
+            0.156,
+            2,
+            2.0 * PI * PI * 5.0 * 4.0,
+            &|b| 4.0 * PI * PI * 5.0 * (2.0 + b) * b,
+        ),
+    ];
+    for (r, degree, spans, tolerance, seams, v0, area) in cases {
+        let face = (0..r.faces.len())
+            .find(|&f| !matches!(r.faces[f].surface, Surface::Plane { .. }))
+            .unwrap();
+        // the frustum's round way and the ball's longitude first, whichever parameter they are
+        let net = face_net(&r, face).unwrap();
+        let turn = net.degree[0] == 1 || (seams == 1 && net.rows < net.cols);
+        let way = |x: [usize; 2]| if turn { [x[1], x[0]] } else { x };
+        let asked = FaceRebuild {
+            face,
+            degree: way(degree),
+            spans: way(spans),
+        };
+        let limits = EditLimits {
+            tolerance,
+            keep: None,
+        };
+        let (after, report) = edit_faces(&r, &[asked], &limits).unwrap();
+        let bound = report.faces[0].bound;
+        assert!(bound > 1e-5 && bound <= tolerance, "{bound} {tolerance}");
+        assert_eq!(kind_count(&report, EdgeKind::Seam), seams, "{report:?}");
+        for (was, now) in r.vertices.iter().zip(&after.vertices) {
+            assert!(near(was.point, now.point, 1e-12), "{was:?} {now:?}");
+        }
+        let body = holds_its_record(&r, &after, face);
+        let v = body.volume(1e-9).unwrap();
+        assert!((v - v0).abs() <= area(bound), "{v} {v0} {}", area(bound));
+    }
+}
+
+/// A box of `length` by 3 by 4, its top front edge rounded with radius `r`.
+fn rounded_box(length: f64, r: f64) -> Brep {
+    let b = make_box([0.0; 3], [length, 3.0, 4.0]).unwrap();
+    let (before, order) = b.to_record().unwrap();
+    let front = before
+        .edges
+        .iter()
+        .position(|e| {
+            e.vertices.iter().all(|&v| {
+                let p = before.vertices[v as usize].point;
+                p[1] == 0.0 && p[2] == 4.0
+            })
+        })
+        .expect("the top front edge");
+    blend_ordered(
+        &b,
+        &order,
+        Blend::Round,
+        &[front],
+        &[r],
+        &[],
+        Corners::Filled,
+        BlendOptions::default(),
+    )
+    .unwrap();
+    record(&b)
+}
+
+/// `body` cut by `tool` (its part inside `tool` for [`BooleanOp::Intersect`]).
+fn cut(body: Body, tool: Body, op: BooleanOp) -> Brep {
+    record(&boolean(body, tool, op).unwrap().expect("a body"))
+}
+
+/// The half in `y >= 0` of a solid cylinder about z.
+fn half_cylinder(radius: f64, height: f64) -> Brep {
+    let round = make_cylinder([0.0; 3], radius, height).unwrap();
+    let wide = 2.0 * radius;
+    let half = make_box([-wide, 0.0, -1.0], [2.0 * wide, wide, height + 2.0]).unwrap();
+    cut(round, half, BooleanOp::Intersect)
+}
+
+/// A rebuild of the cylinder or cone face `face` of `r`, its degree and spans round it `round`
+/// and along it `along`, read from the form the face is on.
+fn rebuild_as_form(
+    r: &Brep,
+    face: usize,
+    round: (usize, usize),
+    along: (usize, usize),
+) -> FaceRebuild {
+    let Some(Surface::RationalSpline {
+        u_knots,
+        homogeneous,
+        ..
+    }) = &r.faces[face].nurbs
+    else {
+        panic!("a rational form");
+    };
+    let way = usize::from(u_knots.len() - homogeneous.len() - 1 != 2);
+    let (degree, spans) = along_and_across(way, round, along);
+    FaceRebuild {
+        face,
+        degree,
+        spans,
+    }
+}
+
+/// A box of 2 by 3 by 4 with its top front edge rounded (radius 0.5): the round is a quarter
+/// cylinder between two planes it is tangent to and two it ends on. Rebuilt with two cubic spans
+/// round it, it is within `r (π / 4)⁴ / 103 = 0.00185` (the error of the cubic Hermite interpolant
+/// on two spans, `h⁴ / 384` of the arc's fourth derivative, at most 22.6 r in its parameter), its
+/// straight edges, weights 1, are held, its end arcs follow on the end walls, and the volume
+/// `24 - 2 r² (1 - π/4)` moves by at most the bound times its area.
+#[test]
+fn a_round_is_rebuilt_between_the_faces_it_joins() {
+    let (length, r) = (2.0, 0.5);
+    let before = rounded_box(length, r);
+    let round = side(&before);
+    let asked = rebuild_as(&before, round, |n| {
+        along_and_across(round_way(n), (3, 2), (1, 1))
+    });
+    let limits = EditLimits {
+        tolerance: 0.00185,
+        keep: None,
+    };
+    let (after, report) = edit_faces(&before, &[asked], &limits).unwrap();
+    let bound = report.faces[0].bound;
+    assert_eq!(
+        [
+            kind_count(&report, EdgeKind::Held),
+            kind_count(&report, EdgeKind::Followed)
+        ],
+        [2, 2],
+        "{report:?}"
+    );
+    let body = holds_its_record(&before, &after, round);
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let v0 = 24.0 - length * r * r * (1.0 - quarter);
+    let most = 2.0 * quarter * (r + bound) * length * bound;
+    let v = body.volume(1e-10).unwrap();
+    assert!((v - v0).abs() <= most, "{v} {v0} {most}");
+}
+
+/// A half cylinder's wall whose surface goes the whole way round (the record's box half of its
+/// form's): the wall is refitted over its own box, not the surface's, its two straight edges
+/// follow on the flat wall and the caps' arcs on the caps. Three spans a quarter, radius 5: a
+/// joint in the middle, `r J h² / 6 = 0.154`.
+#[test]
+fn a_part_of_a_surface_is_rebuilt_over_its_own_box() {
+    let r = half_cylinder(5.0, 10.0);
+    let f = side(&r);
+    let form = r.faces[f].nurbs.as_ref().expect("a cylinder's form");
+    let Surface::RationalSpline {
+        u_knots, v_knots, ..
+    } = form
+    else {
+        panic!("{form:?}");
+    };
+    let whole = [u_knots, v_knots].map(|k| [k[0], k[k.len() - 1]]);
+    assert_ne!(r.faces[f].domain, whole, "a part of the surface");
+    let asked = rebuild_as_form(&r, f, (3, 6), (1, 1));
+    let limits = EditLimits {
+        tolerance: 0.154,
+        keep: None,
+    };
+    let (after, report) = edit_faces(&r, &[asked], &limits).unwrap();
+    let bound = report.faces[0].bound;
+    assert!(bound > 1e-5 && bound <= 0.154, "{bound}");
+    assert_eq!(kind_count(&report, EdgeKind::Followed), 4, "{report:?}");
+    let body = holds_its_record(&r, &after, f);
+    let v0 = std::f64::consts::PI * 25.0 * 10.0 / 2.0;
+    let most = std::f64::consts::PI * (5.0 + bound) * 10.0 * bound;
+    let v = body.volume(1e-9).unwrap();
+    assert!((v - v0).abs() <= most, "{v} {v0} {most}");
+}
+
+/// An offset sheet's face is a net within a certified bound of its definition: the rebuild's bound
+/// holds that bound too, so it is never less, however fine the refit.
+#[test]
+fn a_certified_net_s_bound_counts_in_the_rebuild_s() {
+    let sheet = wave_sheet([12, 12]);
+    let body = Body::from_record(&sheet, false).unwrap().0;
+    solidcore_ops::offset::offset_sheet(&body, 0.5).unwrap();
+    let r = record(&body);
+    assert!(
+        matches!(r.faces[0].surface, Surface::Blend { .. }),
+        "{:?}",
+        r.faces[0].surface
+    );
+    let limits = EditLimits {
+        tolerance: 1.0,
+        keep: None,
+    };
+    let net = r.faces[0].nurbs.clone().unwrap();
+    let mut own = r.clone();
+    own.faces[0].surface = net;
+    own.faces[0].nurbs = None;
+    let asked = FaceRebuild {
+        face: 0,
+        degree: [3, 3],
+        spans: [40, 40],
+    };
+    let (_, with) = edit_faces(&r, &[asked], &limits).unwrap();
+    let (_, without) = edit_faces(&own, &[asked], &limits).unwrap();
+    let slack = with.faces[0].bound - without.faces[0].bound;
+    assert!(slack > 0.0 && slack < 1e-2, "{slack}");
+}
+
+/// A cylinder of radius 2 cut by the plane `z = 7 + x / 5`, its slanted top a trim inside the
+/// side's box. The side rebuilt as a cubic of 16 spans round it is cut to the plane and the base
+/// again: the solid stays one, with its volume `7 π r²` (the slant adds as much as it takes) moved
+/// by at most the bound times the side's area `7 (2 π r)`, taken a bound farther out, and by the
+/// little the top's own edge moved, below `bound² (2 π r)`.
+#[test]
+fn a_side_trimmed_by_a_slanted_plane_is_cut_to_it_again() {
+    let line = |start: [f64; 3], end: [f64; 3]| Curve3::Line { start, end };
+    let above = extrude(
+        &[
+            line([-5.0, -5.0, 6.0], [5.0, -5.0, 8.0]),
+            line([5.0, -5.0, 8.0], [5.0, -5.0, 20.0]),
+            line([5.0, -5.0, 20.0], [-5.0, -5.0, 20.0]),
+            line([-5.0, -5.0, 20.0], [-5.0, -5.0, 6.0]),
+        ],
+        [0.0, 1.0, 0.0],
+        10.0,
+        0.0,
+        DraftCorner::Curvature,
+        true,
+    )
+    .unwrap();
+    let round = make_cylinder([0.0; 3], 2.0, 10.0).unwrap();
+    let slanted = cut(round, above, BooleanOp::Subtract);
+    let f = side(&slanted);
+    let asked = rebuild_as_form(&slanted, f, (3, 16), (1, 1));
+    let limits = EditLimits {
+        tolerance: 0.01,
+        keep: None,
+    };
+    let (after, report) = edit_faces(&slanted, &[asked], &limits).unwrap();
+    let bound = report.faces[0].bound;
+    assert!(bound > 0.0 && bound <= 0.01, "{bound}");
+    assert_eq!(kind_count(&report, EdgeKind::Followed), 3, "{report:?}");
+    let body = holds_its_record(&slanted, &after, f);
+    let turn = 2.0 * std::f64::consts::PI;
+    let v0 = 7.0 * std::f64::consts::PI * 4.0;
+    let most = turn * (2.0 + bound) * bound * (7.0 + bound);
+    let v = body.volume(1e-9).unwrap();
+    assert!((v - v0).abs() <= most, "{v} {v0} {most}");
+}
+
+/// A box of 10 by 8 by 3 with a round hole of radius 2 through it, its top rebuilt: a plane's
+/// refit is the plane, so the rim of the hole and the four edges are held and the volume stays
+/// `240 - 12 π`.
+#[test]
+fn a_plane_with_a_hole_in_it_is_rebuilt_and_its_rim_held() {
+    let block = make_box([0.0; 3], [10.0, 8.0, 3.0]).unwrap();
+    let drill = make_cylinder([5.0, 4.0, -1.0], 2.0, 5.0).unwrap();
+    let r = cut(block, drill, BooleanOp::Subtract);
+    let holed: Vec<usize> = (0..r.faces.len())
+        .filter(|&f| r.faces[f].loops.len() == 2)
+        .collect();
+    assert_eq!(holed.len(), 2, "the top and the bottom");
+    let limits = EditLimits {
+        tolerance: 1e-6,
+        keep: Some(keep()),
+    };
+    for f in holed {
+        let asked = FaceRebuild {
+            face: f,
+            degree: [3, 3],
+            spans: [2, 3],
+        };
+        let (after, report) = edit_faces(&r, &[asked], &limits).unwrap();
+        assert!(report.faces[0].bound < 1e-12, "{report:?}");
+        assert_eq!(kind_count(&report, EdgeKind::Held), 5, "{report:?}");
+        assert_eq!(after.edges.len(), r.edges.len());
+        for (a, b) in r.edges.iter().zip(&after.edges) {
+            assert_eq!(a.curve, b.curve);
+        }
+        let v = holds_its_record(&r, &after, f).volume(1e-10).unwrap();
+        let v0 = 240.0 - 12.0 * std::f64::consts::PI;
+        assert!((v - v0).abs() < 1e-8, "{v} {v0}");
+    }
+}
+
+/// The spans left to the kernel: a cylinder's side of radius 5 within 0.01 takes one span along
+/// it, and round it fewer than the 16 which leave `r J h² / 6 = 0.0096` at a quarter's joint
+/// for the least favourable knots, and more than 4, which leave 16 times that. A tighter
+/// tolerance takes no fewer, and spans written out are taken as they are.
+#[test]
+fn spans_left_out_are_the_fewest_found_within_the_tolerance() {
+    let r = record(&make_cylinder([0.0; 3], 5.0, 10.0).unwrap());
+    let f = side(&r);
+    let form = rebuild_as_form(&r, f, (3, 1), (1, 1));
+    let round = usize::from(form.degree[1] == 3);
+    let fit = |tolerance: f64, spans: Option<[usize; 2]>| {
+        let limits = EditLimits {
+            tolerance,
+            keep: None,
+        };
+        let asked = FaceFit {
+            face: f,
+            degree: form.degree,
+            spans,
+        };
+        let (after, report) = fit_faces(&r, &[asked], &limits).unwrap();
+        holds_its_record(&r, &after, f);
+        let made = report.faces[0];
+        assert!(made.bound <= tolerance, "{made:?}");
+        [made.after.count[round] - 3, made.after.count[1 - round] - 1]
+    };
+    let [loose, along] = fit(0.01, None);
+    assert_eq!(along, 1);
+    assert!((5..=32).contains(&loose), "{loose}");
+    let [tight, _] = fit(0.001, None);
+    assert!(tight > loose, "{tight} {loose}");
+    let mut own = [1, 1];
+    own[round] = loose;
+    assert_eq!(fit(0.01, Some(own)), [loose, 1]);
 }

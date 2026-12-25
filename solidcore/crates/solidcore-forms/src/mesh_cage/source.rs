@@ -1,12 +1,11 @@
 //! The mesh a cage is made from: its corners welded where they coincide, its edges with the facets
-//! beside them, its creases and boundaries, and the nearest point of it.
+//! beside them, its creases, boundaries, corners and patches, and the nearest point of it.
 //!
 //! Upstream: none.
 
 use std::collections::BTreeMap;
 
 use cad_geom::simplify::MeshDistance;
-use solidcore_kernel::eval::vec::VecExt;
 use solidcore_kernel::math::det;
 use solidcore_kernel::{Result, Vec3};
 
@@ -19,6 +18,12 @@ const ASK_EVERY: usize = 1 << 14;
 /// refused. A caller with a mesh repair compares the reason with this to offer it.
 pub const NOT_MANIFOLD: &str =
     "an edge of the mesh has more than two triangles, or two wound against each other";
+
+/// No facet, in the tables of facets.
+const NONE: u32 = u32::MAX;
+
+/// The most steps [`SourceMesh::settle`] walks.
+const MAX_WALK: usize = 4_096;
 
 /// An edge of a [`SourceMesh`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +39,8 @@ pub struct SourceEdge {
 /// A welded, oriented, manifold triangle mesh with its features.
 #[derive(Clone, Debug)]
 pub struct SourceMesh {
-    /// The points the facets use, each once.
+    /// The points the facets use, each once. Where two fans of facets touch only at a point, each
+    /// has a point of its own there.
     pub points: Vec<Vec3>,
     /// The facets, wound alike, none with a corner twice.
     pub facets: Vec<[usize; 3]>,
@@ -46,6 +52,22 @@ pub struct SourceMesh {
     pub area: f64,
     /// The diagonal of the box around the points.
     pub diagonal: f64,
+    /// Whether each point is a corner: a point where other than two sharp edges meet, or where
+    /// the two that meet turn by more than [`Self::corner_angle`]. A point no sharp edge meets is
+    /// none.
+    pub corners: Vec<bool>,
+    /// The patch each facet is in: facets joined across edges that are not sharp are in one.
+    pub patches: Vec<usize>,
+    /// A sharp chain that turns by more than this (radians) at a point has a corner there.
+    pub corner_angle: f64,
+    /// Each facet's normal averaged with those around it in its patch: the way the mesh faces
+    /// there, less the noise of its facets.
+    pub shades: Vec<Vec3>,
+    /// The facet over each side of each facet, but none over a sharp one.
+    over: Vec<[u32; 3]>,
+    /// The facets around each point, one list after the other, and where each list starts.
+    around: Vec<u32>,
+    around_from: Vec<u32>,
     nearest: MeshDistance,
 }
 
@@ -64,9 +86,22 @@ fn values(p: Vec3) -> cad_values::Vec3 {
     cad_values::Vec3::new(p.x, p.y, p.z)
 }
 
+/// `v` made one long, whatever its size; zero where it has no direction.
+pub(super) fn unit(v: Vec3) -> Vec3 {
+    let most = v.x.abs().max(v.y.abs()).max(v.z.abs());
+    if !(most > 0.0 && most.is_finite()) {
+        return Vec3::ZERO;
+    }
+    let v = v * (1.0 / most);
+    if !(v.x.is_finite() && v.y.is_finite() && v.z.is_finite()) {
+        return Vec3::ZERO;
+    }
+    v * (1.0 / v.length())
+}
+
 impl SourceMesh {
     /// `triangles` over `positions`, corners at the same place made one, facets with a corner twice
-    /// left out.
+    /// left out, and a point where fans of facets touch only there split into one a fan.
     ///
     /// # Errors
     /// As [`super::cage_of_mesh`] says of the mesh.
@@ -82,38 +117,10 @@ impl SourceMesh {
         if triangles.len() > MAX_SOURCE_TRIANGLES {
             return Err(bad("the mesh has too many triangles"));
         }
-        let mut points: Vec<Vec3> = Vec::new();
-        let mut ids: BTreeMap<[u64; 3], usize> = BTreeMap::new();
-        let mut facets = Vec::new();
-        for (i, corners) in triangles.iter().enumerate() {
-            if i % ASK_EVERY == 0 {
-                ask()?;
-            }
-            let mut facet = [0; 3];
-            for (slot, &corner) in facet.iter_mut().zip(corners) {
-                let p = positions
-                    .get(corner as usize)
-                    .ok_or_else(|| bad("a triangle names a position the mesh does not have"))?;
-                if p.iter().any(|x| !x.is_finite()) {
-                    return Err(bad("a position is not finite"));
-                }
-                // (adding 0 makes -0 and 0 one place)
-                let place = p.map(|x| (x + 0.0).to_bits());
-                *slot = *ids.entry(place).or_insert_with(|| {
-                    let [x, y, z] = *p;
-                    points.push(Vec3::new(x + 0.0, y + 0.0, z + 0.0));
-                    points.len() - 1
-                });
-            }
-            let [a, b, c] = facet;
-            if a != b && b != c && c != a {
-                facets.push(facet);
-            }
-        }
-        if facets.is_empty() {
-            return Err(bad("every triangle of the mesh is degenerate"));
-        }
+        let (points, facets) = welded(positions, triangles, ask)?;
         ask()?;
+        let sides = joined_sides(&facets)?;
+        let (points, facets) = one_fan_each(&points, facets, &sides);
         let at = |i: usize| points.get(i).copied().unwrap_or(Vec3::ZERO);
         let mut area = 0.0;
         let normals: Vec<Vec3> = facets
@@ -121,10 +128,11 @@ impl SourceMesh {
             .map(|&[a, b, c]| {
                 let n = (at(b) - at(a)).cross(at(c) - at(a));
                 area += 0.5 * n.length();
-                n.normalized().unwrap_or(Vec3::ZERO)
+                unit(n)
             })
             .collect();
-        let edges = edges_of(&facets, &normals, crease_angle)?;
+        let edges = edges_of(&facets, &sides, &normals, crease_angle);
+        ask()?;
         let (mut low, mut high) = (at(0), at(0));
         for p in &points {
             low = Vec3::new(low.x.min(p.x), low.y.min(p.y), low.z.min(p.z));
@@ -134,6 +142,14 @@ impl SourceMesh {
         if !(area.is_finite() && area > 0.0 && diagonal.is_finite()) {
             return Err(bad("the mesh has no area"));
         }
+        // A chain of short sides around a curve is no row of corners, whatever the crease angle.
+        let corner_angle = crease_angle.clamp(0.35, 0.9);
+        let corners = corners_of(&points, &edges, corner_angle);
+        let over = smooth_neighbours(&facets, &edges);
+        let patches = patches_of(&over);
+        let shades = shades_of(&points, &facets, &over);
+        let (around, around_from) = facets_around(&facets, points.len());
+        ask()?;
         let nearest = MeshDistance::over(
             points.iter().map(|&p| values(p)).collect(),
             facets
@@ -149,6 +165,13 @@ impl SourceMesh {
             normals,
             area,
             diagonal,
+            corners,
+            patches,
+            corner_angle,
+            shades,
+            over,
+            around,
+            around_from,
             nearest,
         })
     }
@@ -171,28 +194,290 @@ impl SourceMesh {
             .iter()
             .all(|e| e.facets.iter().all(Option::is_some))
     }
+
+    /// The facets around `point`.
+    pub fn facets_at(&self, point: usize) -> impl Iterator<Item = usize> + '_ {
+        let from = |i: usize| self.around_from.get(i).map_or(0, |&n| n as usize);
+        let list = self.around.get(from(point)..from(point + 1));
+        list.unwrap_or(&[]).iter().map(|&f| f as usize)
+    }
+
+    /// The corners of `facet`.
+    fn corners_at(&self, facet: usize) -> [Vec3; 3] {
+        let corners = self.facets.get(facet).copied().unwrap_or([0; 3]);
+        corners.map(|i| self.points.get(i).copied().unwrap_or(Vec3::ZERO))
+    }
+
+    /// The point of the mesh that a walk from `facet` reaches by going to a nearer facet beside
+    /// it as long as there is one, without crossing a sharp edge: the nearest point of the patch
+    /// on this side, where [`Self::nearest`] can jump to the far side of a thin wall.
+    #[must_use]
+    pub fn settle(&self, facet: usize, p: Vec3) -> Nearest {
+        let on = |f: usize| {
+            let (point, part) = nearest_on(p, self.corners_at(f));
+            ((point - p).length_squared(), point, part)
+        };
+        let mut facet = facet;
+        let (mut far, mut point, mut part) = on(facet);
+        for _ in 0..MAX_WALK {
+            let mut best: Option<(f64, Vec3, Part, usize)> = None;
+            let mut offer = |f: usize| {
+                let (d, q, part) = on(f);
+                let held = best.map_or(far * (1.0 - 1e-12), |(held, ..)| held);
+                if d < held {
+                    best = Some((d, q, part, f));
+                }
+            };
+            match part {
+                Part::Inside => {}
+                Part::Side(i) => {
+                    let over = self.over.get(facet).and_then(|o| o.get(i));
+                    if let Some(&over) = over.filter(|&&f| f != NONE) {
+                        offer(over as usize);
+                    }
+                }
+                Part::Corner(i) => {
+                    let corner = self.facets.get(facet).and_then(|f| f.get(i));
+                    let patch = self.patches.get(facet);
+                    for f in corner.into_iter().flat_map(|&c| self.facets_at(c)) {
+                        if self.patches.get(f) == patch {
+                            offer(f);
+                        }
+                    }
+                }
+            }
+            let Some((d, q, reached, f)) = best else {
+                break;
+            };
+            (far, point, part, facet) = (d, q, reached, f);
+        }
+        Nearest {
+            point,
+            facet,
+            distance: far.sqrt(),
+        }
+    }
 }
 
-/// The edges of `facets` with the facets beside each.
-fn edges_of(facets: &[[usize; 3]], normals: &[Vec3], crease_angle: f64) -> Result<Vec<SourceEdge>> {
-    let mut beside: BTreeMap<[usize; 2], [Option<usize>; 2]> = BTreeMap::new();
-    for (f, &[a, b, c]) in facets.iter().enumerate() {
-        for [from, to] in [[a, b], [b, c], [c, a]] {
-            let [first, second] = beside
-                .entry([from.min(to), from.max(to)])
-                .or_insert([None; 2]);
-            let slot = if from < to { first } else { second };
-            if slot.replace(f).is_some() {
-                return Err(bad(NOT_MANIFOLD));
+/// Where on a triangle a point is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Inside,
+    /// On the side from this corner to the next.
+    Side(usize),
+    Corner(usize),
+}
+
+/// The point of a triangle nearest `p`, and where on it that is: the nearest point of the plane
+/// where it is inside, and else the nearest of the three sides'.
+fn nearest_on(p: Vec3, corners: [Vec3; 3]) -> (Vec3, Part) {
+    let [a, b, c] = corners;
+    let normal = (b - a).cross(c - a);
+    let size = normal.length_squared();
+    if size > 0.0 {
+        let inside = |from: Vec3, to: Vec3| (to - from).cross(p - from).dot(normal);
+        let (ab, bc, ca) = (inside(a, b), inside(b, c), inside(c, a));
+        if ab > 0.0 && bc > 0.0 && ca > 0.0 {
+            // the weights of the corners, from the areas across from them
+            let sum = ab + bc + ca;
+            let q = a * (bc / sum) + b * (ca / sum) + c * (ab / sum);
+            return (q, Part::Inside);
+        }
+    }
+    let mut best = (f64::INFINITY, a, Part::Corner(0));
+    for (i, (from, to)) in [(a, b), (b, c), (c, a)].into_iter().enumerate() {
+        let along = to - from;
+        let length = along.length_squared();
+        let t = if length > 0.0 {
+            (p - from).dot(along) / length
+        } else {
+            0.0
+        };
+        let (q, part) = if t <= 0.0 {
+            (from, Part::Corner(i))
+        } else if t >= 1.0 {
+            (to, Part::Corner((i + 1) % 3))
+        } else {
+            (from + along * t, Part::Side(i))
+        };
+        let d = (q - p).length_squared();
+        if d < best.0 {
+            best = (d, q, part);
+        }
+    }
+    (best.1, best.2)
+}
+
+/// The points and facets of `triangles` with the corners at one place made one point.
+fn welded(
+    positions: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    ask: Ask<'_>,
+) -> Result<(Vec<Vec3>, Vec<[usize; 3]>)> {
+    let mut points: Vec<Vec3> = Vec::new();
+    let mut ids: BTreeMap<[u64; 3], usize> = BTreeMap::new();
+    // the point each position was found to be, so its place is looked up once
+    let mut known: Vec<u32> = vec![NONE; positions.len()];
+    let mut facets = Vec::new();
+    for (i, corners) in triangles.iter().enumerate() {
+        if i % ASK_EVERY == 0 {
+            ask()?;
+        }
+        let mut facet = [0; 3];
+        for (slot, &corner) in facet.iter_mut().zip(corners) {
+            let (Some(p), Some(known)) = (
+                positions.get(corner as usize),
+                known.get_mut(corner as usize),
+            ) else {
+                return Err(bad("a triangle names a position the mesh does not have"));
+            };
+            if *known == NONE {
+                if p.iter().any(|x| !x.is_finite()) {
+                    return Err(bad("a position is not finite"));
+                }
+                // (adding 0 makes -0 and 0 one place)
+                let place = p.map(|x| (x + 0.0).to_bits());
+                let id = *ids.entry(place).or_insert_with(|| {
+                    let [x, y, z] = *p;
+                    points.push(Vec3::new(x + 0.0, y + 0.0, z + 0.0));
+                    points.len() - 1
+                });
+                // (below 3 * MAX_SOURCE_TRIANGLES)
+                *known = id as u32;
+            }
+            *slot = *known as usize;
+        }
+        let [a, b, c] = facet;
+        if a != b && b != c && c != a {
+            facets.push(facet);
+        }
+    }
+    if facets.is_empty() {
+        return Err(bad("every triangle of the mesh is degenerate"));
+    }
+    Ok((points, facets))
+}
+
+/// The side of a facet from its corner `side` to the next.
+fn ends_of(facets: &[[usize; 3]], facet: usize, side: usize) -> [usize; 2] {
+    let corners = facets.get(facet).copied().unwrap_or([0; 3]);
+    let corner = |i: usize| corners.get(i % 3).copied().unwrap_or(0);
+    [corner(side), corner(side + 1)]
+}
+
+/// A side of a facet: the facet and the corner the side starts at.
+type Side = (u32, u8);
+
+/// The sides of `facets` that lie on one edge, each edge's together, ordered by the edge's ends:
+/// first the side that runs from its smaller end.
+fn joined_sides(facets: &[[usize; 3]]) -> Result<Vec<[Option<Side>; 2]>> {
+    let mut sides: Vec<(u32, u32, bool, u32, u8)> = Vec::new();
+    for f in 0..facets.len() {
+        for side in 0..3_u8 {
+            let [from, to] = ends_of(facets, f, usize::from(side));
+            // (all below 3 * MAX_SOURCE_TRIANGLES)
+            let (low, high) = (from.min(to) as u32, from.max(to) as u32);
+            sides.push((low, high, from > to, f as u32, side));
+        }
+    }
+    sides.sort_unstable();
+    let mut out: Vec<[Option<Side>; 2]> = Vec::new();
+    let mut held: Option<(u32, u32)> = None;
+    for (low, high, back, facet, side) in sides {
+        if held != Some((low, high)) {
+            out.push([None; 2]);
+            held = Some((low, high));
+        }
+        let slot = out.last_mut().and_then(|e| e.get_mut(usize::from(back)));
+        if slot.is_some_and(|slot| slot.replace((facet, side)).is_some()) {
+            return Err(bad(NOT_MANIFOLD));
+        }
+    }
+    Ok(out)
+}
+
+/// `facets` with a point of its own for each fan of facets joined by edges, and the points they
+/// use, in the order they use them.
+fn one_fan_each(
+    points: &[Vec3],
+    facets: Vec<[usize; 3]>,
+    sides: &[[Option<Side>; 2]],
+) -> (Vec<Vec3>, Vec<[usize; 3]>) {
+    // Each corner of each facet starts as a point of its own; the two facets of an edge share
+    // its ends.
+    let mut group: Vec<u32> = (0..facets.len() as u32 * 3).collect();
+    fn first(group: &mut [u32], mut i: u32) -> u32 {
+        while let Some(&up) = group.get(i as usize) {
+            if up == i {
+                break;
+            }
+            let above = group.get(up as usize).copied().unwrap_or(up);
+            if let Some(slot) = group.get_mut(i as usize) {
+                *slot = above;
+            }
+            i = up;
+        }
+        i
+    }
+    for side in sides {
+        if let [Some((f, i)), Some((g, j))] = *side {
+            let corner = |facet: u32, at: u8| facet * 3 + u32::from(at % 3);
+            // the one runs from the end the other runs to
+            for (one, other) in [
+                (corner(f, i), corner(g, j + 1)),
+                (corner(f, i + 1), corner(g, j)),
+            ] {
+                let (one, other) = (first(&mut group, one), first(&mut group, other));
+                if let Some(slot) = group.get_mut(one.max(other) as usize) {
+                    *slot = one.min(other);
+                }
             }
         }
     }
+    let mut ids: Vec<u32> = vec![NONE; group.len()];
+    let mut used = Vec::new();
+    let mut out = facets;
+    for (f, facet) in out.iter_mut().enumerate() {
+        for (i, corner) in facet.iter_mut().enumerate() {
+            let fan = first(&mut group, (3 * f + i) as u32);
+            if let Some(id) = ids.get_mut(fan as usize) {
+                if *id == NONE {
+                    *id = used.len() as u32;
+                    used.push(points.get(*corner).copied().unwrap_or(Vec3::ZERO));
+                }
+                *corner = *id as usize;
+            }
+        }
+    }
+    (used, out)
+}
+
+/// The edges of `facets` with the facets beside each, ordered by their ends.
+fn edges_of(
+    facets: &[[usize; 3]],
+    sides: &[[Option<Side>; 2]],
+    normals: &[Vec3],
+    crease_angle: f64,
+) -> Vec<SourceEdge> {
     let sharp_below = det::cos(crease_angle);
     let normal = |f: usize| normals.get(f).copied().unwrap_or(Vec3::ZERO);
-    Ok(beside
-        .into_iter()
-        .map(|(ends, facets)| {
-            let sharp = match facets {
+    let mut edges: Vec<SourceEdge> = sides
+        .iter()
+        .filter_map(|pair| {
+            let mut beside = pair.map(|side| side.map(|(f, _)| f as usize));
+            let [from, to] = match *pair {
+                [Some((f, i)), _] => ends_of(facets, f as usize, usize::from(i)),
+                [None, Some((g, j))] => {
+                    let [to, from] = ends_of(facets, g as usize, usize::from(j));
+                    [from, to]
+                }
+                [None, None] => return None,
+            };
+            // (a fan's new point can order an edge's ends the other way)
+            if from > to {
+                beside.reverse();
+            }
+            let sharp = match beside {
                 [Some(f), Some(g)] => {
                     let (n, m) = (normal(f), normal(g));
                     // a facet of no area has no direction to turn from
@@ -200,11 +485,130 @@ fn edges_of(facets: &[[usize; 3]], normals: &[Vec3], crease_angle: f64) -> Resul
                 }
                 _ => true,
             };
-            SourceEdge {
-                ends,
-                facets,
+            Some(SourceEdge {
+                ends: [from.min(to), from.max(to)],
+                facets: beside,
                 sharp,
-            }
+            })
         })
-        .collect())
+        .collect();
+    edges.sort_unstable_by_key(|e| e.ends);
+    edges
+}
+
+/// Which points are corners.
+fn corners_of(points: &[Vec3], edges: &[SourceEdge], corner_angle: f64) -> Vec<bool> {
+    let at = |i: usize| points.get(i).copied().unwrap_or(Vec3::ZERO);
+    // how many sharp edges meet at each point, and the directions of the first two
+    let mut meeting: Vec<(u8, [Vec3; 2])> = vec![(0, [Vec3::ZERO; 2]); points.len()];
+    for edge in edges.iter().filter(|e| e.sharp) {
+        let [a, b] = edge.ends;
+        for (from, to) in [(a, b), (b, a)] {
+            if let Some((count, ways)) = meeting.get_mut(from) {
+                if let Some(way) = ways.get_mut(usize::from(*count)) {
+                    *way = unit(at(to) - at(from));
+                }
+                *count = count.saturating_add(1);
+            }
+        }
+    }
+    let straight = det::cos(corner_angle);
+    meeting
+        .into_iter()
+        .map(|(count, [one, other])| match count {
+            0 => false,
+            2 => -one.dot(other) < straight,
+            _ => true,
+        })
+        .collect()
+}
+
+/// The facet over each side of each facet, but none over a sharp one.
+fn smooth_neighbours(facets: &[[usize; 3]], edges: &[SourceEdge]) -> Vec<[u32; 3]> {
+    let mut over = vec![[NONE; 3]; facets.len()];
+    for edge in edges.iter().filter(|e| !e.sharp) {
+        let [from, to] = edge.ends;
+        if let [Some(f), Some(g)] = edge.facets {
+            for (facet, start, other) in [(f, from, g), (g, to, f)] {
+                let corners = facets.get(facet).copied().unwrap_or([0; 3]);
+                let side = corners.iter().position(|&c| c == start);
+                let slot = side.and_then(|i| over.get_mut(facet)?.get_mut(i));
+                if let Some(slot) = slot {
+                    *slot = other as u32;
+                }
+            }
+        }
+    }
+    over
+}
+
+/// Each facet's normal averaged over the facets around it, a few times over.
+fn shades_of(points: &[Vec3], facets: &[[usize; 3]], over: &[[u32; 3]]) -> Vec<Vec3> {
+    let at = |i: usize| points.get(i).copied().unwrap_or(Vec3::ZERO);
+    let mut shades: Vec<Vec3> = facets
+        .iter()
+        .map(|&[a, b, c]| (at(b) - at(a)).cross(at(c) - at(a)))
+        .collect();
+    for _ in 0..3 {
+        shades = over
+            .iter()
+            .zip(&shades)
+            .map(|(beside, &own)| {
+                let around = beside.iter().filter_map(|&g| shades.get(g as usize));
+                around.fold(own, |sum, &n| sum + n)
+            })
+            .collect();
+    }
+    shades.into_iter().map(unit).collect()
+}
+
+/// Numbers the sets of facets joined by `over`, in the order of their first facets.
+fn patches_of(over: &[[u32; 3]]) -> Vec<usize> {
+    let mut patch = vec![usize::MAX; over.len()];
+    let mut count = 0;
+    let mut reached = Vec::new();
+    for first in 0..over.len() {
+        if patch.get(first) != Some(&usize::MAX) {
+            continue;
+        }
+        reached.push(first);
+        while let Some(f) = reached.pop() {
+            match patch.get_mut(f) {
+                Some(slot) if *slot == usize::MAX => *slot = count,
+                _ => continue,
+            }
+            let beside = over.get(f).copied().unwrap_or([NONE; 3]);
+            reached.extend(beside.iter().filter(|&&g| g != NONE).map(|&g| g as usize));
+        }
+        count += 1;
+    }
+    patch
+}
+
+/// The facets around each of `points` points, one list after the other, and where each starts.
+fn facets_around(facets: &[[usize; 3]], points: usize) -> (Vec<u32>, Vec<u32>) {
+    let mut from = vec![0_u32; points + 1];
+    for &corner in facets.iter().flatten() {
+        if let Some(n) = from.get_mut(corner + 1) {
+            *n += 1;
+        }
+    }
+    let mut sum = 0;
+    for n in &mut from {
+        sum += *n;
+        *n = sum;
+    }
+    let mut next = from.clone();
+    let mut around = vec![0_u32; facets.len() * 3];
+    for (f, facet) in facets.iter().enumerate() {
+        for &corner in facet {
+            if let Some(slot) = next.get_mut(corner) {
+                if let Some(place) = around.get_mut(*slot as usize) {
+                    *place = f as u32;
+                }
+                *slot += 1;
+            }
+        }
+    }
+    (around, from)
 }

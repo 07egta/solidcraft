@@ -2009,7 +2009,7 @@ fn spline_sheet(h: &mut Harness) -> Sel {
 }
 
 fn rebuild_opts(d: &mut Dialog) -> &mut crate::dialogs_rebuild_surface::RebuildOpts {
-    let Kind::Surface(crate::dialogs_surface::Surf::Rebuild(o)) = &mut d.kind else { panic!("{:?}", d.kind) };
+    let Kind::Surface(crate::dialogs_surface::Surf::Rebuild(o)) = &mut d.kind else { panic!("the Rebuild Surface dialog") };
     o
 }
 

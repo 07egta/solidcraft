@@ -1,8 +1,9 @@
 //! Align's values: the end of a curve ([`crate::Curves::align_end`]) or a side of a face
-//! (`align_surface`, `align_surfaces`) made to meet another by position (G0), tangent (G1),
+//! (`align_surface`) made to meet another by position (G0), tangent (G1),
 //! curvature (G2) or its change (G3), its own control points moved and no others; how well the
 //! two met before and after ([`SeamJump`]); and how much of the target is taken.
 
+use solidcore_record::Vec3;
 use solidcore_record::brep::Curve;
 
 use crate::continuity::Continuity;
@@ -90,6 +91,16 @@ pub enum AlignSpan {
     Part([f64; 2]),
 }
 
+/// Which side of a face is moved.
+#[derive(Clone, Copy, Debug)]
+pub struct SidePick<'a> {
+    /// Points on the face, all on one.
+    pub faces: &'a [Vec3],
+    /// A point on or near the edge along the side; `None` for the side nearest the target's
+    /// edges.
+    pub edge: Option<Vec3>,
+}
+
 /// How `align_surface` aligns a side.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfaceAlign {
@@ -99,6 +110,9 @@ pub struct SurfaceAlign {
     /// order's number; `None` for just those.
     pub rows: Option<usize>,
     pub span: AlignSpan,
+    /// The target's face moves as well, its own side to the mean of the two: they meet half way.
+    /// The target is one edge then, and `span` says nothing.
+    pub both: bool,
 }
 
 /// What an alignment did to one face.

@@ -518,7 +518,6 @@ pub use loft_shape::{
     loft_outline_place, loft_paired_points, loft_section_point, profile_curve_fraction, profile_curve_point,
 };
 pub use matchsurf::align_surface;
-pub use matchsurf::align_surfaces;
 pub use matchsurf::match_surface;
 pub use matchsurf::seam_continuity;
 pub use measure::BodyMeasure;

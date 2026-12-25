@@ -27,7 +27,7 @@
 
 mod align;
 
-pub use align::{align_surface, align_surfaces};
+pub use align::align_surface;
 pub(crate) use align::{match_order, seam_jump};
 
 use cad_geom::det::DetMath;

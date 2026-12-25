@@ -67,6 +67,8 @@ mod curve_crossings;
 mod curve_extras;
 #[path = "../curve_join.rs"]
 mod curve_join;
+#[path = "../curve_match.rs"]
+mod curve_match;
 #[path = "../curve_offset.rs"]
 mod curve_offset;
 #[path = "../curve_offset_on_surface.rs"]
@@ -89,6 +91,8 @@ mod extend_dispatch;
 mod extend_plane;
 #[path = "../extend_split_sheet.rs"]
 mod extend_split_sheet;
+#[path = "../face_align.rs"]
+mod face_align;
 #[path = "../face_cvs.rs"]
 mod face_cvs;
 #[path = "../face_surface_eval.rs"]

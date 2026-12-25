@@ -267,22 +267,27 @@ fn field_body(body: &Body, face: usize, field: &FaceField) -> Result<Body, NetEd
     let made = crate::guard("edit face", || Ok(crate::watch::under_stop(|| ops_field_face(body.record(), face, &kept))))
         .map_err(|e| NetEditRefused::Failed(e.to_string()))?;
     let record = made.map_err(field_refused(body, face))?;
-    let smlib = solidcraft_smlib::Brep::from_record(&record, true).map_err(|e| failed(crate::smlib_error("edit face: SMLib", e)))?;
-    let (result, order) = crate::native::body_from_smlib_ordered(&smlib).map_err(failed)?;
+    body_in_place(body, &[face], &record, "edit face").map_err(failed)
+}
+
+/// `record`, an edit of `body`'s own record that keeps its topology, taken back as a body: its
+/// history the identity, with the faces `edited` and every face whose surface or trims the edit
+/// made again modified. `what` names the edit in a failure.
+pub(crate) fn body_in_place(body: &Body, edited: &[usize], record: &solidcore_record::brep::Brep, what: &str) -> crate::Result<Body> {
+    let smlib = solidcraft_smlib::Brep::from_record(record, true).map_err(|e| crate::smlib_error(&format!("{what}: SMLib"), e))?;
+    let (result, order) = crate::native::body_from_smlib_ordered(&smlib)?;
     let same = order.is_some_and(|o| o.faces.iter().enumerate().all(|(i, f)| i == *f) && o.edges.iter().enumerate().all(|(i, e)| i == *e));
     if !same || result.face_count() != body.face_count() || result.edge_count() != body.edge_count() {
-        return Err(NetEditRefused::Failed("the edited body's faces or edges are not the input's".into()));
+        return Err(crate::KernelError::Failed(format!("{what}: the edited body's faces or edges are not the input's")));
     }
     let mut history = <crate::history::History as crate::history::BodyHistory>::identity(body);
-    // the face itself, and each face whose surface or trims the edit made again: the record's
-    // own faces compared, so a held neighbour stays unmodified
+    // the record's own faces compared, so a held neighbour stays unmodified
     for (i, f) in history.faces.iter_mut().enumerate() {
-        let moved = i == face || record.faces.get(i) != body.record().faces.get(i);
-        if moved {
+        if edited.contains(&i) || record.faces.get(i) != body.record().faces.get(i) {
             f.change = crate::history::Change::Modified;
         }
     }
-    result.with_history(history, &[body]).map_err(failed)
+    result.with_history(history, &[body])
 }
 
 /// solidcore's refusal of a field edit as the interface's: the face's own kind for a face with no

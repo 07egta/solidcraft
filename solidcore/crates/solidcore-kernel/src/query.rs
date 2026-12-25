@@ -15,6 +15,7 @@ pub mod deviation;
 pub mod distance_bound;
 pub mod edge;
 pub mod edge_contacts;
+pub mod edge_rim;
 pub mod edge_turn;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(

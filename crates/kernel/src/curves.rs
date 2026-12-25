@@ -12,6 +12,7 @@ use solidcraft_kernel_api::record::brep::{Curve, Curve2};
 use solidcraft_kernel_api::record::projection::PlanarSpline;
 use solidcraft_kernel_api::record::{Plane, Seg2, Vec2};
 
+pub use solidcraft_kernel_api::align::{CurveAlign, CurveAligned, CurveSide, CurveSpan, LeaveWay, SeamJump};
 pub use solidcraft_kernel_api::curves::{BezierChain, CurveAt, CurveOrder, CurveRefused, CurveSample, EllipseArc, RimError};
 pub use solidcraft_kernel_api::record::curve_query::{
     Crossing, CubicPiece, CubicStanding, CurvePoint, CurveRayPoint, EllipseClosest, EllipseTarget, FitSplineBounds, PlanarBsplineClosest, PlanePart,
@@ -117,6 +118,17 @@ pub fn crossings(a: &Curve, b: &Curve, along: Option<[f64; 3]>, tolerance: f64) 
     match which(OpKind::Curves) {
         #[cfg(feature = "solidcore")]
         Which::Solidcore => Solidcore.crossings(a, b, along, tolerance),
+        #[cfg(not(feature = "solidcore"))]
+        Which::Stub => Err(CurveRefused(NO_KERNEL.into())),
+    }
+}
+
+/// A curve with one end moved onto another curve to the order asked, its other end where it was
+/// ([`Curves::align_end`]).
+pub fn align_end(asked: &CurveAlign<'_>) -> Result<CurveAligned, CurveRefused> {
+    match which(OpKind::Curves) {
+        #[cfg(feature = "solidcore")]
+        Which::Solidcore => Solidcore.align_end(asked),
         #[cfg(not(feature = "solidcore"))]
         Which::Stub => Err(CurveRefused(NO_KERNEL.into())),
     }

@@ -184,6 +184,20 @@ fn side(
     }))
 }
 
+/// The foot of `p` on `s` (dropped from `guess`): its parameters, and the exact partial
+/// derivatives of `s` there. `None` where the drop fails or the normal there is zero.
+pub(crate) fn foot_partials(
+    k: &Kernel,
+    s: &Surface,
+    p: Point3,
+    guess: Option<Point2>,
+) -> Result<Option<(Point2, Partials)>> {
+    let Some(one) = side(k, s, 1.0, p, guess)? else {
+        return Ok(None);
+    };
+    Ok(Some((one.uv, partials(k, s, one.uv)?)))
+}
+
 /// Which side of a face a point lies on ([`point_side`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FaceSide {

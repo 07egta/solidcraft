@@ -47,6 +47,7 @@ pub use solidcore_record as record;
 pub use solidcore_weld_values as bead_values;
 
 pub mod affine;
+pub mod align;
 pub mod asked;
 pub mod assembly;
 pub mod axes;

@@ -489,7 +489,7 @@ fn boundary(b: &Brep, order: &Order) -> solidcore::Result<Result<Vec<(usize, Edg
 
 /// Whether edge `e`'s use in face use `fu` runs along its curve's parameter; `None` for a use
 /// of unknown orientation or no use of `e` in `fu`.
-fn runs_forward(b: &Brep, e: EdgeId, fu: FaceuseId) -> solidcore::Result<Option<bool>> {
+pub(crate) fn runs_forward(b: &Brep, e: EdgeId, fu: FaceuseId) -> solidcore::Result<Option<bool>> {
     for u in edge::edgeuses(b, e, None, None)? {
         if eu1::faceuse(b, u)? == Some(fu) {
             return Ok(match eu1::orientation(b, u)? {

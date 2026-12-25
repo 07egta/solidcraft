@@ -13,6 +13,7 @@ use solidcore_record::curve_query::{
 use solidcore_record::projection::PlanarSpline;
 
 use crate::Backend;
+use crate::align::{CurveAlign, CurveAligned};
 
 /// A curve query or fit the kernel refuses, in its words: input not finite or past the
 /// coordinate bound, a curve the record's constructors refuse, a spline it cannot fit.
@@ -127,6 +128,19 @@ impl CurveAt {
 
 /// The curves and fitting of one kernel ([`crate::OpKind::Curves`]).
 pub trait Curves: Backend {
+    /// A curve with one end moved onto another curve to the order asked, its other end where it
+    /// was ([`crate::align`]). A line or a conic comes back as the spline it is; a spline keeps its
+    /// degree and knots where it has control points enough.
+    ///
+    /// A kernel without it refuses.
+    ///
+    /// # Errors
+    /// [`CurveRefused`]: a curve or target the kernel does not take, a parameter outside the
+    /// target, fewer points than the order fixes, a target with no direction there.
+    fn align_end(&self, asked: &CurveAlign<'_>) -> Result<CurveAligned, CurveRefused> {
+        let _ = asked;
+        Err(CurveRefused("this kernel does not align curves".into()))
+    }
     /// Certify the maximum gap across both complete fitted rims. Each flag reverses the
     /// corresponding rim. `None` means the given tolerance could not be certified.
     fn rational_rim_gap(

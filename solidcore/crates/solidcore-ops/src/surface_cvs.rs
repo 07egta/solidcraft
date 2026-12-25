@@ -49,6 +49,7 @@ use crate::sweep::coord_ok;
 use crate::{Error, Result};
 use solidcore::surface::side::BoxSide;
 
+pub mod align;
 mod edit;
 mod field;
 pub use edit::{

@@ -848,7 +848,7 @@ pub fn curve_surface_deviation(
 /// The record parameter range [`closest_point`] drops over: a line's segment from its start
 /// (0) to its end (1), a circle's or ellipse's one turn from its frame's x axis, any other
 /// curve's own range; `None` for an unbounded range.
-fn own_range(curve: &Curve) -> Option<[f64; 2]> {
+pub(crate) fn own_range(curve: &Curve) -> Option<[f64; 2]> {
     match (curve, curve.natural()) {
         (Curve::Line { .. }, _) => Some([0.0, 1.0]),
         (_, Natural::Periodic) => Some([0.0, std::f64::consts::TAU]),

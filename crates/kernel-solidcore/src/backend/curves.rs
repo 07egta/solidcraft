@@ -2,13 +2,14 @@
 //! made before the interface existed, its refusal's words kept whole.
 
 use solidcore_ops::eval_curve::ExactCurve;
-use solidcore_ops::{curve, curve_fit, curve_knots, fit_projection, pcurve, point_identity, rational_rim, spline, sweep};
+use solidcore_ops::{curve, curve_fit, curve_knots, curve_match, fit_projection, pcurve, point_identity, rational_rim, spline, sweep};
 use solidcore_record::brep::{Curve, Curve2};
 use solidcore_record::curve_query::{
     Crossing, CubicPiece, CurvePoint, CurveRayPoint, EllipseClosest, EllipseTarget, FitSplineBounds, PlanarBsplineClosest, PlaneSection,
 };
 use solidcore_record::projection::PlanarSpline;
 use solidcore_record::{Plane, Seg2, Vec2};
+use solidcraft_kernel_api::align::{CurveAlign, CurveAligned, CurveSide, CurveSpan, LeaveWay};
 use solidcraft_kernel_api::curves::{BezierChain, EllipseArc, RationalCurveRef, RimError, RimPiece};
 use solidcraft_kernel_api::{CurveAt, CurveOrder, CurveRefused, CurveSample, Curves};
 
@@ -39,7 +40,32 @@ fn rim_error(error: rational_rim::SplineError) -> RimError {
     }
 }
 
+/// The interface's span of a curve as solidcore's.
+fn span<'a>(s: &CurveSpan<'a>) -> curve_match::CurveRange<'a> {
+    curve_match::CurveRange { curve: s.curve, range: s.interval }
+}
+
 impl Curves for Solidcore {
+    fn align_end(&self, asked: &CurveAlign<'_>) -> Result<CurveAligned, CurveRefused> {
+        let order = crate::matchsurf::match_order(asked.order).ok_or_else(|| CurveRefused("a curve is aligned at g0, g1, g2 or g3".into()))?;
+        let end = match asked.side {
+            CurveSide::Start => curve_match::CurveEnd::Start,
+            CurveSide::End => curve_match::CurveEnd::End,
+        };
+        let leave = match asked.leave {
+            LeaveWay::Onward => None,
+            LeaveWay::Along => Some(curve_match::Leave::Along),
+            LeaveWay::Against => Some(curve_match::Leave::Against),
+        };
+        let made = curve_match::align_end(span(&asked.curve), end, span(&asked.target), asked.at, leave, order, asked.points).map_err(refused)?;
+        Ok(CurveAligned {
+            curve: made.curve,
+            before: crate::matchsurf::seam_jump(made.before),
+            after: crate::matchsurf::seam_jump(made.after),
+            moved_mm: made.moved,
+        })
+    }
+
     fn rational_rim_gap(
         &self,
         first: &mut dyn ExactSizeIterator<Item = RimPiece<'_>>,

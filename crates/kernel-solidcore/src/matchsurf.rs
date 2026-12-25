@@ -21,6 +21,14 @@
 //! face is refused with the reason, never left out. So is a trim of a side the match rebuilds
 //! between its two ends (a notch cut into it, [`keep_side_trims`]): it is cut again where it was
 //! when the rebuilt side still runs through its ends, and refused otherwise.
+//!
+//! [`align_surface`] matches a side the other way: it moves the face's own control points beside
+//! the side and keeps the rest of the face, its knots and the body round it.
+
+mod align;
+
+pub use align::{align_surface, align_surfaces};
+pub(crate) use align::{match_order, seam_jump};
 
 use cad_geom::det::DetMath;
 use solidcore_ops::eval_curve::ExactCurve;

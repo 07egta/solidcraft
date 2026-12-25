@@ -1,0 +1,172 @@
+//! A quad control cage made from any triangle mesh, whose Catmull–Clark limit surface follows the
+//! mesh: the first half of turning a mesh into NURBS patches (the Forms fit turns the limit
+//! surface into them).
+//!
+//! 1. [`source`] welds the mesh and finds its parts, open boundaries and creases (an edge whose
+//!    two facets turn by more than the crease angle).
+//! 2. [`layout`] lays out about the asked number of faces over it, mostly quads, with the creases
+//!    and boundaries along cage edges.
+//! 3. [`fit`] moves the cage's points until its limit surface follows the mesh, and measures how
+//!    far the two are apart, both ways.
+//!
+//! [`cage_of_mesh`] runs them, with more faces each round, until the limit surface is within the
+//! tolerance or the cage has as many faces as it may. The distances are measured at samples of
+//! both surfaces: they are not certified bounds.
+//!
+//! Upstream: none.
+
+use std::collections::BTreeMap;
+
+use solidcore_kernel::{Result, SolidError};
+
+use crate::form_limit::ControlCage;
+
+pub mod fit;
+pub mod layout;
+pub mod source;
+
+pub use source::SourceMesh;
+
+const OPERATION: &str = "form mesh cage";
+
+fn bad(reason: &'static str) -> SolidError {
+    SolidError::invalid_input(OPERATION, reason)
+}
+
+/// Asked between steps of the work: an error (a cancellation) ends it.
+pub type Ask<'a> = &'a dyn Fn() -> Result<()>;
+
+/// The most faces a cage made from a mesh may have.
+pub const MAX_CAGE_FACES: usize = 6_000;
+
+/// The fewest faces a caller may ask for.
+pub const MIN_CAGE_FACES: usize = 6;
+
+/// The most triangles taken.
+pub const MAX_SOURCE_TRIANGLES: usize = 2_000_000;
+
+/// What a cage made from a mesh is made to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Options {
+    /// About how many faces the cage has. `None`: as few as reach the tolerance, by the rounds of
+    /// [`cage_of_mesh`].
+    pub faces: Option<usize>,
+    /// An edge whose two facets turn by more than this (radians, 0 to π) stays sharp.
+    pub crease_angle: f64,
+    /// How far the limit surface and the mesh may be apart, model units.
+    pub tolerance: f64,
+}
+
+/// How far a cage's limit surface and its mesh are apart, model units, at the samples measured.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Deviation {
+    /// The farthest a sample of the mesh is from the limit surface.
+    pub mesh_to_surface: f64,
+    /// The farthest a sample of the limit surface is from the mesh.
+    pub surface_to_mesh: f64,
+    /// The root mean square over both.
+    pub rms: f64,
+}
+
+impl Deviation {
+    /// The larger of the two ways.
+    #[must_use]
+    pub fn max(&self) -> f64 {
+        self.mesh_to_surface.max(self.surface_to_mesh)
+    }
+}
+
+/// A cage made from a mesh.
+#[derive(Clone, Debug)]
+pub struct MeshCage {
+    /// The cage: quads, and a few faces of three or five sides where no quad fits. An edge of
+    /// sharpness 10 is a crease of the mesh.
+    pub cage: ControlCage,
+    /// How far its limit surface is from the mesh.
+    pub deviation: Deviation,
+    /// Whether that is within the tolerance asked.
+    pub within: bool,
+    /// How many cages were laid out and fitted.
+    pub rounds: usize,
+}
+
+/// The cage of `positions` and `triangles` (each three indices of `positions`, wound alike) made to
+/// `options`. A mesh of several parts gives one cage of as many parts; an open mesh an open cage,
+/// its boundary along the mesh's.
+///
+/// # Errors
+/// `InvalidInput` for a mesh with no triangles or more than [`MAX_SOURCE_TRIANGLES`], an index past
+/// the positions, a position not finite, an edge of more than two facets or of two wound against
+/// each other (repair such a mesh first), and options out of range; `ask`'s error.
+pub fn cage_of_mesh(
+    positions: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    options: &Options,
+    ask: Ask<'_>,
+) -> Result<MeshCage> {
+    options.check()?;
+    let source = SourceMesh::new(positions, triangles, options.crease_angle, ask)?;
+    let mut faces = options
+        .faces
+        .unwrap_or_else(|| layout::first_faces(&source, options.tolerance))
+        .clamp(MIN_CAGE_FACES, MAX_CAGE_FACES);
+    let mut best: Option<MeshCage> = None;
+    let mut rounds = 0;
+    loop {
+        ask()?;
+        rounds += 1;
+        let laid = layout::lay_out(&source, faces, ask)?;
+        let count = laid.faces.len();
+        let (cage, deviation) = fit::fit(&source, laid, options.tolerance, ask)?;
+        let within = deviation.max() <= options.tolerance;
+        if best
+            .as_ref()
+            .is_none_or(|held| deviation.max() < held.deviation.max())
+        {
+            best = Some(MeshCage {
+                cage,
+                deviation,
+                within,
+                rounds,
+            });
+        }
+        let more = faces.saturating_mul(2).min(MAX_CAGE_FACES);
+        // A layout that did not grow (a mesh with no more facets to follow) will not grow again.
+        if within || options.faces.is_some() || more <= faces || count >= MAX_CAGE_FACES {
+            break;
+        }
+        faces = more;
+    }
+    let mut made = best.ok_or_else(|| bad("no cage was laid out"))?;
+    made.rounds = rounds;
+    Ok(made)
+}
+
+impl Options {
+    fn check(&self) -> Result<()> {
+        if !(self.tolerance.is_finite() && self.tolerance > 0.0) {
+            return Err(bad("the tolerance is not a positive length"));
+        }
+        if !(0.0..=std::f64::consts::PI).contains(&self.crease_angle) {
+            return Err(bad("the crease angle is not between 0 and 180 degrees"));
+        }
+        if self
+            .faces
+            .is_some_and(|n| !(MIN_CAGE_FACES..=MAX_CAGE_FACES).contains(&n))
+        {
+            return Err(bad("the number of faces is out of range"));
+        }
+        Ok(())
+    }
+}
+
+/// `edges` of a cage as sharp for good.
+fn creased(edges: impl IntoIterator<Item = [usize; 2]>) -> BTreeMap<[usize; 2], f64> {
+    edges
+        .into_iter()
+        .map(|[a, b]| ([a.min(b), a.max(b)], 10.0))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,7 @@
 //! How far a point lies from a triangle mesh: a box hierarchy over the triangles and the closest
-//! point of a triangle. Display only: a level's error says how coarse it is drawn, and
-//! [`MeshDistance`] serves previews; neither decides anything a model depends on.
+//! point of a triangle. A level's error says how coarse it is drawn and [`MeshDistance::measure`]
+//! serves previews; neither decides anything a B-rep model depends on. [`MeshDistance::nearest`]
+//! also serves the conversion of a mesh body, whose triangles are its exact geometry.
 
 use std::cmp::Ordering;
 
@@ -193,8 +194,20 @@ impl Bvh {
     }
 }
 
-/// How far points lie from a triangle mesh, for previews (a dragged part's welds turning red
-/// when they no longer meet the parts they join): never a model decision.
+/// The point of a mesh nearest a given point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NearestPoint {
+    /// The point, on a triangle of the mesh.
+    pub point: Vec3,
+    /// The triangle it is on.
+    pub triangle: usize,
+    /// How far it is from the given point.
+    pub distance: f64,
+}
+
+/// How far points lie from a triangle mesh: for previews (a dragged part's welds turning red
+/// when they no longer meet the parts they join), and for what is computed on a mesh body
+/// itself. Never a decision about a B-rep body, whose mesh is only its picture.
 #[derive(Clone, Debug, Default)]
 pub struct MeshDistance {
     positions: Vec<Vec3>,
@@ -205,22 +218,60 @@ pub struct MeshDistance {
 impl MeshDistance {
     /// Over the triangles of `mesh`.
     pub fn new(mesh: &cad_mesh::Mesh) -> MeshDistance {
-        let boxes: Vec<Aabb3> = mesh
-            .triangles
+        MeshDistance::over(mesh.positions.clone(), mesh.triangles.clone())
+    }
+
+    /// Over `triangles`, each three indices of `positions`. A triangle naming a position past the
+    /// list, or one that is not finite, is never the nearest.
+    pub fn over(positions: Vec<Vec3>, triangles: Vec<[u32; 3]>) -> MeshDistance {
+        let boxes: Vec<Aabb3> = triangles
             .iter()
             .map(|t| {
                 let mut b = Aabb3::EMPTY;
                 t.iter()
-                    .filter_map(|&i| mesh.positions.get(i as usize))
+                    .filter_map(|&i| positions.get(i as usize))
                     .for_each(|p| b.add(*p));
                 b
             })
             .collect();
         MeshDistance {
-            positions: mesh.positions.clone(),
-            triangles: mesh.triangles.clone(),
+            positions,
+            triangles,
             bvh: Bvh::new(&boxes),
         }
+    }
+
+    /// The point of the mesh nearest `p` and closer than `within` (infinity for any): `None` when
+    /// no triangle is that close. Of several triangles at the same distance (a shared edge or
+    /// corner) the one with the lowest index, so the answer does not depend on the search.
+    pub fn nearest(&self, p: Vec3, within: f64) -> Option<NearestPoint> {
+        let at = |i: u32| self.positions.get(i as usize).copied();
+        let reach = std::cell::Cell::new(within);
+        let best: std::cell::Cell<Option<NearestPoint>> = std::cell::Cell::new(None);
+        self.bvh.visit(
+            |b| b.gap(p) <= reach.get(),
+            |t| {
+                if let Some(&[a, b, c]) = self.triangles.get(t as usize)
+                    && let (Some(a), Some(b), Some(c)) = (at(a), at(b), at(c))
+                {
+                    let point = closest_on_triangle(p, a, b, c);
+                    let (distance, triangle) = (point.dist(p), t as usize);
+                    let closer = best.get().map_or(distance < within, |held| {
+                        distance < held.distance
+                            || (distance == held.distance && triangle < held.triangle)
+                    });
+                    if closer {
+                        reach.set(distance);
+                        best.set(Some(NearestPoint {
+                            point,
+                            triangle,
+                            distance,
+                        }));
+                    }
+                }
+            },
+        );
+        best.get()
     }
 
     /// How far `p` lies from the mesh; infinite for a mesh with no triangle.

@@ -517,3 +517,27 @@ fn a_flat_top_with_rounding_noise_is_lit_exactly_along_its_axis() {
         assert_eq!((n.x, n.y, n.z), (0.0, 0.0, 1.0));
     }
 }
+
+/// The nearest point of a unit square of two triangles, over the inside, a side, a corner and the
+/// diagonal both share, against what the square's own coordinates say.
+#[test]
+fn the_nearest_point_names_its_triangle_and_its_distance() {
+    let positions = vec![
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(1.0, 1.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    ];
+    let mesh = MeshDistance::over(positions, vec![[0, 1, 2], [0, 2, 3], [0, 1, 9]]);
+    let near = |x, y, z| {
+        mesh.nearest(Vec3::new(x, y, z), f64::INFINITY)
+            .map(|n| (<[f64; 3]>::from(n.point), n.triangle, n.distance))
+    };
+    assert_eq!(near(0.75, 0.25, 2.0), Some(([0.75, 0.25, 0.0], 0, 2.0)));
+    assert_eq!(near(0.25, 0.75, -2.0), Some(([0.25, 0.75, 0.0], 1, 2.0)));
+    assert_eq!(near(0.5, -3.0, 0.0), Some(([0.5, 0.0, 0.0], 0, 3.0)));
+    assert_eq!(near(4.0, 5.0, 0.0), Some(([1.0, 1.0, 0.0], 0, 5.0)));
+    assert_eq!(near(0.5, 0.5, 1.0), Some(([0.5, 0.5, 0.0], 0, 1.0)), "the lower of the two");
+    assert_eq!(mesh.nearest(Vec3::new(0.5, 0.5, 1.0), 1.0), None, "not closer than 1");
+    assert!(MeshDistance::default().nearest(Vec3::ZERO, f64::INFINITY).is_none());
+}

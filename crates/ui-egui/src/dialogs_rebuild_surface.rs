@@ -1,6 +1,6 @@
 //! The Rebuild Surface dialog: `surface.rebuild` from the Surface tab, the command search and a
 //! face's context menu. Picks the faces (of one body); the values are the degree and the spans
-//! along U and V, the tolerance and what the faces keep where they meet. The net the picked face
+//! along U and V (chosen within the tolerance unless they are typed), the tolerance and what the faces keep where they meet. The net the picked face
 //! has now shows next to the net it gets (spans plus degree control points each way), and the
 //! preview says how far the faces move at most: the kernel's certified bound, as the command
 //! reports it. After OK the status line says it too.
@@ -14,7 +14,7 @@ use std::sync::{Arc, Weak};
 
 use serde_json::{Value, json};
 use solidcraft_engine::doc::{FeatureKind, ModelState, NetContinuity, NetCounts};
-use solidcraft_engine::kernel::nets::{MAX_NET_POINTS, NetEdited, NetShape, face_net};
+use solidcraft_engine::kernel::nets::{FaceEdited, MAX_NET_POINTS, NetEdited, NetShape, face_net};
 use solidcraft_engine::schema::net_edits::{MAX_DEGREE, MAX_POINTS};
 use solidcraft_engine::{Sel, Session};
 
@@ -34,7 +34,9 @@ const CONTINUITY: [(&str, &str); 2] = [("ui.rebuild_surface.keep", "keep"), ("ui
 pub struct RebuildOpts {
     /// The degrees along U and V.
     pub degree: [u32; 2],
-    /// The spans along U and V.
+    /// Whether the spans are left to the kernel: the fewest it finds within the tolerance.
+    pub auto_spans: bool,
+    /// The spans along U and V, sent while `auto_spans` is off.
     pub spans: [u32; 2],
     /// How far a face may move, as typed (an expression of the design).
     pub tolerance: String,
@@ -46,9 +48,9 @@ pub struct RebuildOpts {
 }
 
 impl Default for RebuildOpts {
-    /// Cubic, four spans each way, within the machining preset of Check Control Net.
+    /// Cubic, on as few spans as stay within the machining preset of Check Control Net.
     fn default() -> Self {
-        Self { degree: [3; 2], spans: [4; 2], tolerance: "0.05 mm".into(), continuity: 0, started: false }
+        Self { degree: [3; 2], auto_spans: true, spans: [4; 2], tolerance: "0.05 mm".into(), continuity: 0, started: false }
     }
 }
 
@@ -57,21 +59,13 @@ pub fn inputs() -> Vec<SelInput> {
     vec![SelInput::new("Faces", FACES, true).tip("ui.rebuild_surface.faces_tip")]
 }
 
-/// The control net the picked faces have now.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Present {
-    /// The largest net among them.
-    net: NetShape,
-    /// Whether a rebuild takes every one of them: untrimmed, clamped and not rational.
-    taken: bool,
-}
-
 /// The net of the picked faces, kept for the picks and the model it was read from: the form is
 /// drawn at every frame, and a net is read whole.
 struct ReadNet {
     world: Weak<ModelState>,
     picks: Vec<Sel>,
-    present: Option<Present>,
+    /// The largest net among them.
+    present: Option<NetShape>,
 }
 
 thread_local! {
@@ -80,7 +74,7 @@ thread_local! {
 
 /// The picked faces' present net; `None` with nothing picked, or when a pick has none (a plane, a
 /// cylinder: not on a B-spline surface).
-fn present_net(s: &Session, picks: &[Sel]) -> Option<Present> {
+fn present_net(s: &Session, picks: &[Sel]) -> Option<NetShape> {
     if picks.is_empty() {
         return None;
     }
@@ -92,32 +86,33 @@ fn present_net(s: &Session, picks: &[Sel]) -> Option<Present> {
         let net_of = |pick: &Sel| {
             let Sel::Face { body, index, .. } = pick else { return None };
             let net = face_net(&world.body(body)?.body, *index, MAX_NET_POINTS).ok()?;
-            Some(Present { net: NetShape { degree: net.degree, count: net.count }, taken: net.editable.is_ok() && !net.rational })
+            Some(NetShape { degree: net.degree, count: net.count })
         };
-        let larger = |a: Present, b: Present| {
-            let points = |p: &Present| p.net.count.iter().product::<usize>();
-            Present { net: if points(&b) > points(&a) { b.net } else { a.net }, taken: a.taken && b.taken }
+        let larger = |a: NetShape, b: NetShape| {
+            let points = |net: &NetShape| net.count.iter().product::<usize>();
+            if points(&b) > points(&a) { b } else { a }
         };
         // Every pick has a net, or none is shown: the first without one stops the reading.
-        let nets: Option<Vec<Present>> = picks.iter().map(net_of).collect();
+        let nets: Option<Vec<NetShape>> = picks.iter().map(net_of).collect();
         let present = nets.and_then(|nets| nets.into_iter().reduce(larger));
         *read = Some(ReadNet { world: Arc::downgrade(&world), picks: picks.to_vec(), present });
         present
     })
 }
 
-/// Whether Rebuild Surface takes what is selected: faces of one body, each on a B-spline surface
-/// of its own that is not trimmed. A face's menu leaves the command out for any other.
-pub(crate) fn takes(s: &Session, selection: &[Sel]) -> bool {
+/// Whether a face's menu offers Rebuild Surface for what is selected: faces of one body, each on a
+/// B-spline surface of its own. The command takes flat and round faces too, but their menus have
+/// more likely commands, so it is not among them.
+pub(crate) fn offered(s: &Session, selection: &[Sel]) -> bool {
     let Some(Sel::Face { body, .. }) = selection.first() else { return false };
-    selection.iter().all(|x| matches!(x, Sel::Face { body: of, .. } if of == body)) && present_net(s, selection).is_some_and(|p| p.taken)
+    selection.iter().all(|x| matches!(x, Sel::Face { body: of, .. } if of == body)) && present_net(s, selection).is_some()
 }
 
 /// Starts the degree and spans from the picked face's net, once per dialog and only while
 /// they are as the dialog opened: the first preview is then the face as it is, on evenly spaced
 /// spans, and fewer spans make it simpler.
-fn start_from(o: &mut RebuildOpts, present: Option<Present>) {
-    let Some(Present { net, .. }) = present.filter(|_| !o.started) else { return };
+fn start_from(o: &mut RebuildOpts, present: Option<NetShape>) {
+    let Some(net) = present.filter(|_| !o.started) else { return };
     o.started = true;
     let fresh = RebuildOpts::default();
     if (o.degree, o.spans) != (fresh.degree, fresh.spans) {
@@ -148,10 +143,13 @@ fn net_text(net: NetShape) -> String {
     tr!("ui.rebuild_surface.net", u = &u, v = &v, degree_u = &du, degree_v = &dv)
 }
 
-/// The Spans rows. The command always takes the spans typed here; a switch that leaves their
-/// number to it goes above them, with the rows shown while it is off and `spans` left out of
-/// [`command`]'s parameters while it is on.
+/// The switch that leaves the spans to the kernel and, while it is off, the Spans rows.
 fn span_rows(host: &mut impl ToolBody, o: &mut RebuildOpts) -> bool {
+    let auto = Field::toggle("rebuild_auto_spans", "ui.rebuild_surface.auto_spans", &mut o.auto_spans);
+    render(host, [auto.with_help(tr!("ui.rebuild_surface.auto_spans_tip"))]);
+    if o.auto_spans {
+        return false;
+    }
     let tip = tr!("ui.rebuild_surface.spans_tip");
     let [most_u, most_v] = o.degree.map(most_spans);
     let [u, v] = &mut o.spans;
@@ -180,13 +178,16 @@ pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, o: &mut RebuildOpts
     );
     enter |= span_rows(host, o);
     if !picks.is_empty() {
-        let now = present.map_or_else(|| tr!("ui.rebuild_surface.no_net").to_string(), |p| net_text(p.net));
+        let now = present.map_or_else(|| tr!("ui.rebuild_surface.no_net").to_string(), net_text);
         render(
             host,
             [Field::value("rebuild_present_net", "ui.rebuild_surface.present_net", &now).with_help(tr!("ui.rebuild_surface.present_net_tip"))],
         );
     }
-    let after = net_text(new_net(o));
+    // with the spans left to the kernel, the new net is known once the preview is made
+    let made = app.preview.report.as_ref().and_then(largest_net);
+    let after = if o.auto_spans { made } else { Some(new_net(o)) };
+    let after = after.map_or_else(|| tr!("ui.rebuild_surface.net_pending").to_string(), net_text);
     render(host, [Field::value("rebuild_new_net", "ui.rebuild_surface.new_net", &after).with_help(tr!("ui.rebuild_surface.new_net_tip"))]);
     enter |= render(host, [Field::expr("tolerance", "Tolerance", &mut o.tolerance, "").with_help(tr!("ui.rebuild_surface.tolerance_tip"))]);
     render(
@@ -216,17 +217,17 @@ pub fn command(o: &RebuildOpts, inputs: &[SelInput]) -> Result<(&'static str, Va
         points.push(crate::selection::point_value(point));
     }
     let along = |[u, v]: [u32; 2]| json!({"u": u, "v": v});
-    Ok((
-        COMMAND,
-        json!({
-            "body": body,
-            "faces": points,
-            "degree": along(o.degree),
-            "spans": along(o.spans),
-            "tolerance": o.tolerance,
-            "continuity": CONTINUITY.get(o.continuity).map_or("keep", |(_, word)| *word),
-        }),
-    ))
+    let mut params = json!({
+        "body": body,
+        "faces": points,
+        "degree": along(o.degree),
+        "tolerance": o.tolerance,
+        "continuity": CONTINUITY.get(o.continuity).map_or("keep", |(_, word)| *word),
+    });
+    if let Some(params) = params.as_object_mut().filter(|_| !o.auto_spans) {
+        params.insert("spans".into(), along(o.spans));
+    }
+    Ok((COMMAND, params))
 }
 
 /// The dialog's values and picks for a Rebuild Surface feature. `None` when `kind` is another
@@ -236,7 +237,8 @@ pub fn for_feature(s: &Session, kind: &FeatureKind) -> Option<(RebuildOpts, Vec<
     let along = |n: &NetCounts| [n.u, n.v];
     let o = RebuildOpts {
         degree: along(degree),
-        spans: along(spans),
+        auto_spans: spans.is_none(),
+        spans: spans.as_ref().map_or(RebuildOpts::default().spans, along),
         tolerance: tolerance.to_string(),
         continuity: match continuity {
             NetContinuity::Keep => 0,
@@ -253,9 +255,23 @@ pub fn for_feature(s: &Session, kind: &FeatureKind) -> Option<(RebuildOpts, Vec<
 }
 
 /// What the preview of an edited rebuild reports: the redefine's reply names no faces, so each
-/// face's bound comes from what the feature reported.
+/// face's net and bound come from what the feature reported.
 pub(crate) fn report(edited: &NetEdited) -> Value {
-    json!({"faces": edited.faces.iter().map(|f| json!({"bound_mm": f.bound})).collect::<Vec<_>>()})
+    let along = |[u, v]: [usize; 2]| json!({"u": u, "v": v});
+    let face = |f: &FaceEdited| json!({"bound_mm": f.bound, "after": {"degree": along(f.after.degree), "count": along(f.after.count)}});
+    json!({"faces": edited.faces.iter().map(face).collect::<Vec<_>>()})
+}
+
+/// The largest net a rebuild's reply gives a face.
+fn largest_net(reply: &Value) -> Option<NetShape> {
+    let net = |face: &Value| {
+        let along = |key: &str| {
+            let of = |way: &str| usize::try_from(face.get("after")?.get(key)?.get(way)?.as_u64()?).ok();
+            Some([of("u")?, of("v")?])
+        };
+        Some(NetShape { degree: along("degree")?, count: along("count")? })
+    };
+    reply.get("faces")?.as_array()?.iter().filter_map(net).max_by_key(|net| net.count.iter().product::<usize>())
 }
 
 /// The largest bound of a rebuild's reply, in mm: no face moves farther.

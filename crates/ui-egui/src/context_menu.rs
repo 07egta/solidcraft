@@ -1568,8 +1568,9 @@ fn viewport_items(app: &SolveApp) -> Vec<Item> {
         if matches!(sel, [Sel::Face { .. }]) {
             v.push(cmd(app, "form.edit_face", "Convert to Freeform").on(app.session.forms_prototype.is_none()));
         }
-        // A freeform face that is not trimmed takes a new control net; no other face does.
-        if crate::dialogs_rebuild_surface::takes(&app.session, sel) {
+        // A freeform face takes a new control net. A flat or a round one does too, from the
+        // Surface tab: its menu is long enough.
+        if crate::dialogs_rebuild_surface::offered(&app.session, sel) {
             v.push(cmd(app, crate::dialogs_rebuild_surface::COMMAND, "Rebuild Surface"));
         }
         v.push(cmd(app, "solid.shell", "Shell"));
@@ -5395,7 +5396,7 @@ mod tests {
         assert!(!offered(&h.app));
     }
 
-    /// Rebuild Surface is in the menu of a freeform face that is not trimmed, and of several of
+    /// Rebuild Surface is in the menu of a freeform face, and of several of
     /// one body, and opens on them; a flat or a round face's menu leaves it out.
     #[test]
     fn rebuild_surface_is_in_a_freeform_faces_menu_only() {

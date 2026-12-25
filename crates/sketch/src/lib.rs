@@ -43,6 +43,7 @@ mod profiles;
 mod profiles3d;
 #[cfg(feature = "solver-profiling")]
 pub mod profiling;
+mod rebuild;
 mod shape;
 mod solver;
 mod sparse;
@@ -239,6 +240,7 @@ pub use profiles::{drawn_sketch, enclosed_gaps, every_enclosed_gap};
 pub use profiles::{merge_regions, with_slivers_between};
 pub use profiles3d::Profile3D;
 pub use profiles3d::find_planar_3d_profiles;
+pub use rebuild::RebuiltSpline;
 pub use shape::LineInference;
 pub use shape::LineInferenceKind;
 pub use shape::Shape;

@@ -308,13 +308,15 @@ pub struct NetCheck {
 #[non_exhaustive]
 pub enum NetEdit {
     /// The face's surface refitted to `degree` along u and v, with `spans` spans of one length
-    /// each way over the face's own parameter box. The refit is kept only within
+    /// each way over the face's own parameter box, or, with none given, the fewest a halving
+    /// search finds within the limits. A face on any surface is taken (a plane, a cylinder, a
+    /// rational net, a face trimmed inside its box) and comes back polynomial. The refit is kept only within
     /// [`EditLimits::tolerance`] of the surface, by the kernel's certified bound.
     Rebuild {
         /// The degrees along u and v, each 1 to the record's most.
         degree: [usize; 2],
-        /// The spans along u and v, each at least 1.
-        spans: [usize; 2],
+        /// The spans along u and v, each at least 1; `None`: chosen by the kernel.
+        spans: Option<[usize; 2]>,
     },
 }
 

@@ -2034,7 +2034,11 @@ fn rebuild_surface_shows_the_present_net_beside_the_new_one() {
     d.inputs[0].items = vec![face.clone()];
     draw_form(&mut h, &mut d, "surface.rebuild");
     let o = rebuild_opts(&mut d);
-    assert_eq!((o.degree, o.spans), ([3, 1], [3, 1]));
+    assert_eq!((o.degree, o.spans, o.auto_spans), ([3, 1], [3, 1], true));
+    // The spans left to the command: no net to show before it is made. Off, they are the ones typed.
+    assert!(scenario::rect_of("dialog:row:ui.rebuild_surface.spans_u").is_none());
+    o.auto_spans = false;
+    draw_form(&mut h, &mut d, "surface.rebuild");
     let shown = form_texts(&h);
     assert_eq!(shown.iter().filter(|t| *t == "6 × 2 control points, degree 3 × 1").count(), 2, "present and new: {shown:?}");
 
@@ -2061,6 +2065,7 @@ fn rebuild_surface_reports_its_bound_and_edits_in_place() {
     let mut d = Dialog::for_command(&h.app, "surface.rebuild").unwrap();
     d.inputs[0].items = vec![face];
     draw_form(&mut h, &mut d, "surface.rebuild");
+    rebuild_opts(&mut d).auto_spans = false;
     let said = |h: &Harness| h.app.status.as_ref().map(|(text, ..)| text.clone()).unwrap_or_default();
     super::run_dialog(&mut h.app, &d).unwrap();
     assert!(["0 mm", "0.000001 mm"].iter().any(|b| said(&h) == format!("Rebuild Surface: the faces moved by at most {b}")), "{}", said(&h));
@@ -2074,6 +2079,7 @@ fn rebuild_surface_reports_its_bound_and_edits_in_place() {
     assert_eq!(d.inputs[0].items.len(), 1);
     let o = rebuild_opts(&mut d);
     assert_eq!((o.degree, o.spans, o.continuity, o.tolerance.as_str()), ([3, 1], [3, 1], 0, "0.05 mm"));
+    assert!(!o.auto_spans);
     // Six even spans hold every curve three do: the bound stays roundoff.
     o.spans = [6, 1];
     o.continuity = 1;
@@ -2082,6 +2088,12 @@ fn rebuild_surface_reports_its_bound_and_edits_in_place() {
     assert!(said(&h).starts_with("Rebuild Surface: the faces moved by at most 0"), "{}", said(&h));
     let made = stored(&h);
     assert_eq!((&made["spans"], &made["continuity"]), (&json!({"u": 6, "v": 1}), &json!("g0")), "{made}");
+    // Left to the command, the feature has no spans of its own.
+    h.app.edit_feature(id);
+    let mut d = h.app.dialog.take().unwrap();
+    rebuild_opts(&mut d).auto_spans = true;
+    super::run_dialog(&mut h.app, &d).unwrap();
+    assert!(stored(&h).get("spans").is_none(), "{}", stored(&h));
 }
 
 form_case!(replace_face, "solid.replace_face", []);

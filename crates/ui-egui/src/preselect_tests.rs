@@ -3447,8 +3447,8 @@ fn rebuild_surface_dialog_sends_its_net_and_reopens_its_values() {
     assert_eq!(id, "surface.rebuild");
     assert_eq!(
         p,
-        json!({"body":"Block", "faces":[[5.0,5.0,10.0]], "degree":{"u":3,"v":3}, "spans":{"u":4,"v":4},
-               "tolerance":"0.05 mm", "continuity":"keep"})
+        json!({"body":"Block", "faces":[[5.0,5.0,10.0]], "degree":{"u":3,"v":3}, "tolerance":"0.05 mm", "continuity":"keep"}),
+        "the spans are left to the command until they are typed"
     );
     d.inputs[0].items.push(Sel::Face { body: "Other".into(), index: 0, point: top });
     assert_eq!(apply_commands(&app, &d).unwrap_err(), "The faces must be on one body: rebuild each body on its own.");
@@ -3459,7 +3459,7 @@ fn rebuild_surface_dialog_sends_its_net_and_reopens_its_values() {
         body: BodyName::from("Block"),
         faces: vec![FacePick(top)],
         degree: NetCounts { u: 5, v: 1 },
-        spans: NetCounts { u: 7, v: 2 },
+        spans: Some(NetCounts { u: 7, v: 2 }),
         tolerance: "0.2 mm".into(),
         continuity: NetContinuity::G0,
     };

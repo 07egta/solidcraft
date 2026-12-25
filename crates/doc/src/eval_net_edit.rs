@@ -17,13 +17,14 @@ pub(crate) const MAX_REBUILD_DEGREE: u32 = 16;
 pub(crate) const MAX_REBUILD_POINTS: u32 = 4096;
 
 /// Why `degree` and `spans` cannot make a net, or `None` when they can: each degree 1 to
-/// [`MAX_REBUILD_DEGREE`], each span count at least 1, and spans plus degree at most
+/// [`MAX_REBUILD_DEGREE`], each span count written out at least 1, and spans plus degree at most
 /// [`MAX_REBUILD_POINTS`] each way.
-pub(crate) fn net_counts_problem(degree: NetCounts, spans: NetCounts) -> Option<&'static str> {
+pub(crate) fn net_counts_problem(degree: NetCounts, spans: Option<NetCounts>) -> Option<&'static str> {
     let ok_degree = |d: u32| (1..=MAX_REBUILD_DEGREE).contains(&d);
     if !ok_degree(degree.u) || !ok_degree(degree.v) {
         return Some("each degree must be 1 to 16");
     }
+    let spans = spans?;
     if spans.u < 1 || spans.v < 1 {
         return Some("each span count must be at least 1");
     }
@@ -42,13 +43,13 @@ pub(crate) fn kernel_continuity(c: NetContinuity) -> Continuity {
     }
 }
 
-/// The edits a rebuild asks of the kernel: one per face, each to `degree` and `spans`.
-pub(crate) fn rebuild_edits(faces: &[usize], degree: NetCounts, spans: NetCounts) -> Vec<FaceEdit> {
+/// The edits a rebuild asks of the kernel: one per face, each to `degree` and `spans` (`None`: as many as the tolerance takes).
+pub(crate) fn rebuild_edits(faces: &[usize], degree: NetCounts, spans: Option<NetCounts>) -> Vec<FaceEdit> {
     faces
         .iter()
         .map(|&face| FaceEdit {
             face,
-            edit: NetEdit::Rebuild { degree: [degree.u as usize, degree.v as usize], spans: [spans.u as usize, spans.v as usize] },
+            edit: NetEdit::Rebuild { degree: [degree.u as usize, degree.v as usize], spans: spans.map(|s| [s.u as usize, s.v as usize]) },
         })
         .collect()
 }

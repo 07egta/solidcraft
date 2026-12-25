@@ -4299,11 +4299,12 @@ pub enum FeatureKind {
         #[walk(length = "Tolerance")]
         tolerance: Expr,
     },
-    /// The B-spline faces at `faces` of `body` rebuilt (`surface.rebuild`): each face's surface
-    /// refitted to the `degree` and number of `spans` asked for in u and v, and the result
+    /// The faces at `faces` of `body` rebuilt as B-splines (`surface.rebuild`): each face's surface
+    /// refitted to the `degree` and number of `spans` asked for in u and v (without `spans`, the
+    /// fewest found within the tolerance), and the result
     /// refused unless the kernel certifies that every point of the new face lies within
-    /// `tolerance` of the old one. It takes untrimmed faces only (a face whose boundary is not its
-    /// surface's parameter box is refused, `trimmed`). The body's topology is kept: the same
+    /// `tolerance` of the old one. A face trimmed inside its surface's parameter box keeps its
+    /// trims, cut again where its surface moved. The body's topology is kept: the same
     /// faces, edges and vertices, in the same order, though the boundary geometry of a rebuilt
     /// face can move within the bound. `continuity` says what the faces next to a rebuilt face
     /// must keep with it across their shared edge: the tangent and curvature they had (`keep`), or
@@ -4314,7 +4315,8 @@ pub enum FeatureKind {
         body: BodyName,
         faces: Vec<FacePick>,
         degree: NetCounts,
-        spans: NetCounts,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spans: Option<NetCounts>,
         #[walk(length = "Tolerance")]
         tolerance: Expr,
         #[serde(default, skip_serializing_if = "NetContinuity::is_keep")]

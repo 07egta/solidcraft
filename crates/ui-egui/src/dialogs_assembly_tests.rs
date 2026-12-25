@@ -6695,6 +6695,19 @@ fn edit_surface_picks_in_a_moved_component_keep_their_saved_points() {
             }),
         ),
         (
+            "surface.rebuild",
+            Box::new(move |h| {
+                h.app.run("sketch.create", json!({"plane": "XY", "name": "Open"})).unwrap();
+                h.app.run("sketch.spline.fit_point", json!({"points": [[0, 0], [10, 5], [20, 0], [30, 5]], "ids": ["a"]})).unwrap();
+                h.app.run("sketch.finish", json!({})).unwrap();
+                h.app.run("surface.extrude", json!({"sketch": "Open", "curves": ["a"], "distance": 10, "body_name": "Sheet"})).unwrap();
+                run(
+                    "surface.rebuild",
+                    json!({"body": "Sheet", "faces": [[10, 5, 5]], "degree": {"u": 3, "v": 1}, "spans": {"u": 3, "v": 1}, "tolerance": 0.05}),
+                )(h)
+            }),
+        ),
+        (
             "surface.morph",
             Box::new(move |h| {
                 patch(h, "S", json!("XY"), [0, 0], [10, 10], "Base");

@@ -454,6 +454,9 @@ pub enum MeshConvertMethod {
     /// and the solid rebuilt on those surfaces (crates/feature-mesh-fit/src/untessellator). Faces no primitive holds
     /// stay planar facets.
     Reconstruct,
+    /// Smooth NURBS patches that follow the whole mesh, closed or open, from a control cage made
+    /// for it ([`crate::mesh_patches`]).
+    Nurbs,
 }
 
 impl MeshConvertMethod {
@@ -4506,7 +4509,8 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         body_index: Option<usize>,
     },
-    /// Rebuild a closed mesh as a solid with analytic faces where certified and planar facets otherwise.
+    /// Rebuild a mesh as a body with B-rep faces: a closed one as a solid with analytic faces where
+    /// certified and planar facets otherwise, or any one as NURBS patches ([`MeshConvertMethod`]).
     MeshConvert {
         body: BodyName,
         #[walk(length = "Tolerance")]
@@ -4521,6 +4525,15 @@ pub enum FeatureKind {
         /// the mesh as it is.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         repair: bool,
+        /// About how many patches the NURBS method makes; none, as few as reach the tolerance
+        /// (`format/pending/mesh-convert-nurbs.rs`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<usize>,
+        /// The NURBS method keeps an edge sharp whose two triangles turn by more than this; none,
+        /// 30° (`format/pending/mesh-convert-nurbs.rs`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[walk(angle = "Crease Angle")]
+        crease_angle: Option<Expr>,
     },
     /// Derive a reduced mesh without changing its upstream source.
     MeshReduce {

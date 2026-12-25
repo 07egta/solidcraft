@@ -3,16 +3,15 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 use solidcraft_derive::json;
 
-use super::{MeshConvertParams, MeshReduceParams, MeshReduceResult, MeshSectionStackParams, MeshSectionStackResult};
+use super::{MeshConvertParams, MeshConvertResult, MeshReduceParams, MeshReduceResult, MeshSectionStackParams, MeshSectionStackResult};
 use crate::Sel;
-use crate::schema::features::FeatureResult;
 use crate::schema::tests::{assert_keys, assert_strict_keeps_todays_errors, conforms};
 use crate::schema::{ParamCheck, input_schema_for, output_schema_for};
 use crate::tests::mesh_convert::imported_box;
 
 #[test]
 fn schemas_and_the_key_check_agree() {
-    assert_keys(input_schema_for::<MeshConvertParams>(), &["body", "method", "name", "participants", "repair", "tolerance"]);
+    assert_keys(input_schema_for::<MeshConvertParams>(), &["body", "crease_angle", "faces", "method", "name", "participants", "repair", "tolerance"]);
     assert_keys(input_schema_for::<MeshSectionStackParams>(), &["body", "extrude", "from", "max_sections", "name", "plane", "spacing", "to"]);
 }
 
@@ -29,6 +28,7 @@ fn strict_keeps_todays_errors() {
         ("mesh.convert", json!({"body": "Nope", "tolerance": "nonsense"})),
         ("mesh.convert", json!({"body": "Nope", "tolerance": 0.01, "name": "Rebuilt", "participants": ["*"]})),
         ("mesh.convert", json!({"body": "Nope", "method": "reconstruct"})),
+        ("mesh.convert", json!({"body": "Nope", "method": "nurbs", "faces": 200, "crease_angle": "40 deg"})),
         ("mesh.section_stack", json!({"plane": "XY", "spacing": 5})),
         ("mesh.section_stack", json!({"body": "Nope", "plane": "XY", "spacing": 5})),
         ("mesh.section_stack", json!({"body": " ", "plane": "XY", "spacing": 5, "extrude": true})),
@@ -155,14 +155,14 @@ fn the_check_takes_what_the_schema_allows() {
     }
 }
 
-/// #13006: Convert Mesh replies with `FeatureResult`, with the keys it gave before, when it names
+/// #13006: Convert Mesh replies with the feature's reply, with the keys it gave before, when it names
 /// the body and when it converts the selected one (no `body`, or a blank one). The solid takes the
 /// mesh body's place under its name, as a body the new feature makes, so the reply lists it as
 /// created (and not as changed or removed). In Warn, without warnings, so its contract takes each
 /// call.
 #[test]
 fn convert_mesh_replies_with_feature_result() {
-    let schema = output_schema_for::<FeatureResult>();
+    let schema = output_schema_for::<MeshConvertResult>();
     let schema = schema.as_value();
     let before = BTreeSet::from(["feature", "name", "bodies", "created_bodies", "changed_bodies", "removed_bodies", "warning", "ms"]);
     for p in [
@@ -183,6 +183,21 @@ fn convert_mesh_replies_with_feature_result() {
         assert_eq!(lists, (&json!(["Mesh"]), &json!([]), &json!([])), "{p}: {r}");
         assert!(s.model.state().body("Mesh").is_some_and(|b| !b.body.is_mesh()), "{p}: still a mesh");
     }
+}
+
+/// The NURBS method adds what it made to the reply.
+#[test]
+fn convert_mesh_by_nurbs_replies_with_what_it_made() {
+    let schema = output_schema_for::<MeshConvertResult>();
+    let schema = schema.as_value();
+    let mut s = imported_box();
+    s.param_check = ParamCheck::Warn;
+    let r = s.execute("mesh.convert", &json!({"body": "Mesh", "method": "nurbs", "faces": 24, "crease_angle": 30})).unwrap();
+    assert!(conforms(schema, schema, &r), "{r} doesn't match {schema}");
+    assert!(r.get("param_warnings").is_none(), "{r}");
+    let keys: BTreeSet<&str> = r["nurbs"].as_object().into_iter().flatten().map(|(k, _)| k.as_str()).collect();
+    let made = ["cage_faces", "deviation", "mesh_to_surface", "patch_fit", "patches", "surface_to_mesh", "within_tolerance"];
+    assert_eq!(keys, BTreeSet::from(made), "{r}");
 }
 
 #[test]

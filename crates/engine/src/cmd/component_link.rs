@@ -13589,7 +13589,14 @@ mod tests {
         let mut doc = Document::new("MeshConvertPart");
         let mc_id = doc
             .add_feature(
-                FeatureKind::MeshConvert { body: "Mesh".into(), tolerance: "0.01 mm".into(), method: Default::default(), repair: false },
+                FeatureKind::MeshConvert {
+                    body: "Mesh".into(),
+                    tolerance: "0.01 mm".into(),
+                    method: Default::default(),
+                    repair: false,
+                    faces: None,
+                    crease_angle: None,
+                },
                 None,
             )
             .unwrap();

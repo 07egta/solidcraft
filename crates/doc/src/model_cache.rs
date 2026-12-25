@@ -872,7 +872,7 @@ impl FeatureResult {
     /// failure as it was instead of running the feature again. A kernel panic is no outcome to
     /// keep (the kernel was replaced after it), and a repair's report is not recorded.
     pub fn failure_saved(&self) -> bool {
-        self.error.is_some() && !self.internal && self.repair.is_none()
+        self.error.is_some() && !self.internal && self.work.is_none()
     }
 }
 
@@ -1979,7 +1979,7 @@ impl Model {
                 internal: false,
                 warning: None,
                 import_report: None,
-                repair: None,
+                work: None,
                 lost_projections: None,
                 ms: 0.0,
                 skipped: false,
@@ -2257,7 +2257,7 @@ impl Model {
                     .get("import_report")
                     .map(|v| serde_json::from_value::<kernel::ImportReport>(v.clone()).map(Arc::new).map_err(|_| bad("saved model: import report")))
                     .transpose()?,
-                repair: None,
+                work: None,
                 lost_projections: match r.get("lost_projections") {
                     Some(_) if !failed => return Err(bad("saved model: lost projections")),
                     Some(v) => Some(Arc::new(lost_from(v)?)),
@@ -2738,7 +2738,7 @@ fn cache_adopted_result(
         error_code: None,
         warning: crate::eval::without_retained_notes(r.warning.clone()),
         import_report: r.import_report.clone(),
-        repair: r.repair.clone(),
+        work: r.work.clone(),
         lost_projections: None,
         ms: r.ms,
         state: r.state.clone(),

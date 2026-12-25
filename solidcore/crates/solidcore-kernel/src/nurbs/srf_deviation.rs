@@ -31,7 +31,8 @@
 //! of cutting a surface into patches and at each row of patches.
 //!
 //! Deviations: none (no upstream counterpart). Non-rational 3D surfaces only, of degrees 1 to
-//! [`MAX_DEGREE`], their knot vectors clamped on one domain.
+//! [`MAX_DEGREE`], their knot vectors clamped on one domain; a rational surface against a
+//! polynomial one is [`crate::nurbs::srf_rational_deviation`]'s.
 
 use crate::error::query::QueryFailure;
 use crate::error::{Result, SolidError};
@@ -170,7 +171,7 @@ fn distance(a: &Surface, b: &Surface, poll: &dyn Fn() -> Result<()>) -> Result<f
 }
 
 /// Refuses a surface the bound does not take (see [`certified_distance`]'s errors).
-fn check(s: &Surface) -> Result<()> {
+pub(super) fn check(s: &Surface) -> Result<()> {
     let (p, q) = s.degrees();
     let rows = s.n().saturating_add(1);
     let cols = s.m().saturating_add(1);
@@ -205,7 +206,7 @@ fn check(s: &Surface) -> Result<()> {
 }
 
 /// Whether the first and last `degree + 1` of `knots` are each one value.
-fn clamped(knots: &[f64], degree: usize) -> bool {
+pub(super) fn clamped(knots: &[f64], degree: usize) -> bool {
     let flat =
         |run: Option<&[f64]>| run.is_some_and(|r| r.windows(2).all(|w| w.first() == w.get(1)));
     let last = knots.len().checked_sub(degree + 1);
@@ -213,7 +214,7 @@ fn clamped(knots: &[f64], degree: usize) -> bool {
 }
 
 /// The largest absolute coordinate of `s`'s control points.
-fn largest_coordinate(s: &Surface) -> f64 {
+pub(super) fn largest_coordinate(s: &Surface) -> f64 {
     s.rows().flatten().fold(0.0_f64, |m, p| {
         m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs())
     })
@@ -243,7 +244,7 @@ fn missing(knots: &[f64], other: &[f64]) -> Vec<f64> {
 /// `degrees`, and the error each of their coordinates may carry (module docs), `size` the
 /// largest coordinate of both nets; `poll` run before each stage of the cutting and at each row
 /// raised.
-fn patches(
+pub(super) fn patches(
     s: &Surface,
     other: &Surface,
     (qu, qv): (usize, usize),

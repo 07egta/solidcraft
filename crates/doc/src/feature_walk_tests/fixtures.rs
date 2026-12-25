@@ -468,6 +468,10 @@ pub(super) fn fixtures() -> Vec<(&'static str, Value)> {
         ),
         ("import", json!({"type": "import", "file": "a.step", "step": ""})),
         ("mesh_convert", json!({"type": "mesh_convert", "body": "B", "tolerance": "mesh_convert.tolerance"})),
+        (
+            "mesh_convert_nurbs",
+            json!({"type": "mesh_convert", "body": "B", "tolerance": "nurbs.tolerance", "method": "nurbs", "faces": 200, "crease_angle": "nurbs.crease_angle"}),
+        ),
         ("mesh_reduce", json!({"type": "mesh_reduce", "body": "B", "triangle_count": 10})),
         ("mesh_import", json!({"type": "mesh_import", "file": "a.stl", "meshes": []})),
         ("repair", json!({"type": "repair", "body": "B", "gap": "repair.gap", "patch_holes": true})),

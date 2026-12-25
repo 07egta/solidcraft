@@ -1,30 +1,38 @@
 //! Curves fitted to points: through points (edit points), closed, rebuilt to a degree and span
-//! count or to a degree and a tolerance, and a body's edge as a free curve. The curve is the
+//! count or to a degree and a tolerance, any curve of the record rebuilt over an interval
+//! ([`rebuild_curve`]), and a body's edge as a free curve. The curve is the
 //! record's ([`Curve`]); the knots, the fits, the edge's trimmed curve and the bound are the
 //! kernel's ([`interp`]: global interpolation, The NURBS Book's §9.2.1; [`periodic_uniform`];
 //! [`approx_knots`]: least squares at given parameters, §9.4.1; [`refit_within`]: least squares
-//! with the fewest spans a halving search finds within a tolerance;
+//! with the fewest spans a halving search finds within a tolerance; [`to_count`] and
+//! [`to_tolerance`]: any source, open or closed, over an interval;
 //! [`create_trimmed_nurbs_curve`]; [`certified_distance`] and [`interpolation_bound`]). Ops
 //! checks the inputs and converts; every fit comes with the kernel's certified bound of how far
 //! it is from what it fits. A fit made elsewhere, as cubic pieces through its points, gets the
 //! same bounds ([`fit_spline_bounds`]).
 
 use solidcore::curve::from_parameters::{from_parameters, record_of as kernel_record, EdgeCurve};
+use solidcore::curve::own_parameter::{own_spline, OwnSpline};
 use solidcore::geom::tol::{context_zone_tol_3d, SmallTopoType};
 use solidcore::kernel::Kernel;
+use solidcore::nurbs::crv_deviation::fitted::certified_fit_distance_by_span;
 use solidcore::nurbs::crv_deviation::{certified_distance, interpolation_bound};
 use solidcore::nurbs::crv_fit::end_directions::{interp_end_directions, square_to_plane};
 use solidcore::nurbs::crv_fit::p1::{approx_knots, param_values, DerivEnd, ParamMethod};
 use solidcore::nurbs::crv_fit::p2::interp;
+use solidcore::nurbs::crv_fit::rebuild::{to_count, to_tolerance, Seam, Source};
 use solidcore::nurbs::crv_fit::within::refit_within;
 use solidcore::nurbs::geom::Interval;
 use solidcore::nurbs::knots::{clamped_uniform, periodic_uniform, KnotVector, Side, MAX_DEGREE};
 use solidcore::topology::edge::create_trimmed_nurbs_curve;
 use solidcore::{SolidError, Vec3};
-use solidcore_record::brep::{check_curve, Budget, Curve, Invalid, Natural, MAX_SPLINE_DEGREE};
+use solidcore_record::brep::{
+    check_curve, check_interval, Budget, Curve, Invalid, Natural, MAX_SPLINE_DEGREE,
+};
 
 use crate::body::Body;
-use crate::curve_knots::{nurb_of, record_of};
+use crate::curve::periodic_points;
+use crate::curve_knots::{net_of, nurb_of, record_of};
 use crate::order::{self, Order};
 use crate::session::{read_body, run, Answer};
 use crate::sweep::{coord_ok, CURVE_MAX_POINTS};
@@ -267,21 +275,18 @@ pub fn closed_cv_curve(points: &[[f64; 3]], degree: usize) -> Result<Curve> {
 /// and the kernel's certified bound of how far it is from `curve` at every parameter
 /// ([`certified_distance`]): `curve` is sampled at even steps of its parameter (mapped onto
 /// `[0, 1]`), four per control point, and the samples fitted by least squares at those
-/// parameters through its two ends ([`approx_knots`]).
+/// parameters through its two ends ([`approx_knots`]). A rational spline is taken too, its bound
+/// the one for a source with weights ([`certified_fit_distance_by_span`]).
 ///
 /// # Errors
-/// [`Error::Argument`] for a curve that is not a valid clamped spline (a rational spline,
-/// whose bound the kernel does not certify yet, and a closed periodic one are refused), a
+/// [`Error::Argument`] for a curve that is not a valid clamped spline or rational spline (a
+/// closed periodic one is refused: [`rebuild_curve`] takes it), a
 /// degree of 0 or past the record's most ([`MAX_SPLINE_DEGREE`]), no spans, fewer than three
 /// control points (`spans + degree`) or more than a record holds; the kernel's status
 /// otherwise.
 pub fn rebuild(curve: &Curve, degree: usize, spans: usize) -> Result<(Curve, f64)> {
     let nurb = nurb_of(curve)?;
-    if !matches!(curve, Curve::Spline { .. })
-        || degree == 0
-        || degree > MAX_SPLINE_DEGREE
-        || spans == 0
-    {
+    if degree == 0 || degree > MAX_SPLINE_DEGREE || spans == 0 {
         return Err(Error::Argument);
     }
     let count = spans.checked_add(degree).ok_or(Error::Argument)?;
@@ -310,7 +315,12 @@ pub fn rebuild(curve: &Curve, degree: usize, spans: usize) -> Result<(Curve, f64
             count - 1,
             degree,
         )?;
-        let bound = certified_distance(&unit, &fit)?;
+        let bound = if unit.is_rational() {
+            let spans = certified_fit_distance_by_span(&unit, [0.0, 1.0], &fit)?;
+            spans.iter().map(|s| s.bound).fold(0.0, f64::max)
+        } else {
+            certified_distance(&unit, &fit)?
+        };
         Ok(record_of(&fit).map(|c| (c, bound)))
     })?
 }
@@ -346,8 +356,8 @@ pub fn curve_distance(a: &Curve, b: &Curve) -> Result<f64> {
 /// a point they share meet there within twice that.
 ///
 /// # Errors
-/// [`Error::Argument`] for a curve that is not a valid clamped spline (a rational spline and a
-/// closed periodic one are refused, as by [`rebuild`]), a degree of 0 or past the record's most
+/// [`Error::Argument`] for a curve that is not a valid clamped spline or rational spline (a
+/// closed periodic one is refused, as by [`rebuild`]), a degree of 0 or past the record's most
 /// ([`MAX_SPLINE_DEGREE`]), a direction given on a degree below 2, a direction with a
 /// coordinate that is not finite, of no length, or against the curve's own tangent at that
 /// end, or a tolerance not finite or not positive; [`Error::PastTolerance`] with the bound
@@ -366,12 +376,7 @@ pub fn rebuild_within(
     end: Option<[f64; 3]>,
 ) -> Result<(Curve, f64)> {
     let nurb = nurb_of(curve)?;
-    if !matches!(curve, Curve::Spline { .. })
-        || degree == 0
-        || degree > MAX_SPLINE_DEGREE
-        || !tolerance.is_finite()
-        || tolerance <= 0.0
-    {
+    if degree == 0 || degree > MAX_SPLINE_DEGREE || !tolerance.is_finite() || tolerance <= 0.0 {
         return Err(Error::Argument);
     }
     if (start.is_some() || end.is_some()) && degree < 2 {
@@ -427,6 +432,166 @@ pub fn rebuild_within(
         }
         Ok(record_of(&unit).map(|c| (c, bound)))
     })?
+}
+
+pub use solidcore_record::curve_query::{
+    Closing, Farthest, RebuildAsk, RebuildEnds, Rebuilt, SplineSize,
+};
+
+impl Answer for Rebuilt {}
+
+/// Any curve of the record over `interval` of its parameter, rebuilt as a clean spline on
+/// `[0, 1]`: a line, a polyline, a circle, an ellipse, a spline or a rational spline, open or
+/// closed, whole or a part. To a count of control points or to a tolerance ([`RebuildAsk`]), with
+/// the kernel's certified bound of how far the result is from the source and the place it was
+/// found farthest ([`to_count`], [`to_tolerance`]).
+///
+/// **Parameters.** The result is fitted, by least squares, and measured at the source's own
+/// parameter: 0 to 1 stands for the interval at an even speed. The bound is so the distance the
+/// fit made smallest, and at a fixed count it is what that count reaches. A circle's and an
+/// ellipse's parameter is the angle (their rational form runs at an uneven speed, and a fit at
+/// that parameter needs many times the control points). The two shapes are never farther apart
+/// than the bound, and can be nearer: a source that itself runs unevenly is followed in its
+/// parameter too.
+///
+/// **Closed curves.** How the source closes is read from its geometry, not asked for
+/// ([`Rebuilt::closing`]; the kernel's rule is [`Seam`]'s). One that ends where it starts, along
+/// the direction it started in, gives a periodic spline: smooth where it closes, its continuity
+/// one below the degree, held as [`closed_cv_curve`] holds one. One with a corner there gives a
+/// clamped spline whose last control point is its first. An open one gives a clamped spline
+/// through the two ends.
+///
+/// **Ends.** [`RebuildEnds::Kept`] holds the source's directions at the ends of an open curve and
+/// at a corner, as [`rebuild_within`] holds given ones. An end the source reaches with no speed
+/// (coinciding control points) has none to hold and is left free. A closed smooth curve has no
+/// ends. [`Rebuilt::held`] tells which are held.
+///
+/// # Errors
+/// [`Error::Argument`] for a curve the record refuses, an interval not finite and increasing in
+/// the curve's range (a full turn of a circle or an ellipse at the most), a degree of 0 or past
+/// the record's most ([`MAX_SPLINE_DEGREE`]) or below 2 with the ends of a curve that has them
+/// kept, a count too small for the degree (its degree and one; 4 for degree 2 with both ends
+/// kept; 3 for a closed curve of degree 1) or past 4096, or a tolerance not finite or not
+/// positive; [`Error::PastTolerance`] with the bound of the closest fit made when 4096 control
+/// points do not reach the tolerance, or with the first fit's when it is below what the rounding
+/// of the curve's own coordinates allows any bound to be; [`Error::Unsupported`] for a traced
+/// intersection curve, and where an end cannot be brought to leave along the source's direction
+/// (a count too small to follow the curve there, or an end leg only a few roundings of its
+/// coordinates long); the kernel's status otherwise.
+pub fn rebuild_curve(
+    source: &Curve,
+    interval: [f64; 2],
+    ask: RebuildAsk,
+    ends: RebuildEnds,
+) -> Result<Rebuilt> {
+    const MOST: usize = 4096;
+    check_curve(source, &mut Budget::input()).map_err(|_| Error::Argument)?;
+    check_interval(&interval, source.natural()).map_err(|_| Error::Argument)?;
+    let (RebuildAsk::ByCount { degree, .. } | RebuildAsk::ByTolerance { degree, .. }) = ask;
+    let fits = match ask {
+        RebuildAsk::ByCount { points, .. } => points <= MOST,
+        RebuildAsk::ByTolerance { tolerance, .. } => tolerance.is_finite() && tolerance > 0.0,
+    };
+    if degree == 0 || degree > MAX_SPLINE_DEGREE || !fits {
+        return Err(Error::Argument);
+    }
+    if matches!(source, Curve::SurfaceIntersection { .. }) {
+        return Err(Error::Unsupported(
+            "a traced intersection curve: a rebuild takes a curve with numbers of its own",
+        ));
+    }
+    let keep = ends == RebuildEnds::Kept;
+    // a spline as it is; any other curve as the kernel's spline of its own parameter
+    let spline = match source {
+        Curve::Spline { .. } | Curve::RationalSpline { .. } => Some(net_of(source)?),
+        _ => None,
+    };
+    let record = solidcore_convert::curve(source).map_err(|_| Error::Argument)?;
+    let made = run("curve_fit::rebuild_curve", |_| {
+        let own = match spline {
+            Some(spline) => Ok(OwnSpline {
+                spline,
+                interval,
+                off: 0.0,
+            }),
+            None => own_spline(&record, interval),
+        };
+        let made = own.and_then(|own| {
+            let source = Source::new(&own.spline, own.interval, own.off)?;
+            match ask {
+                RebuildAsk::ByCount { degree, points } => to_count(source, degree, points, keep),
+                RebuildAsk::ByTolerance { degree, tolerance } => {
+                    to_tolerance(source, degree, tolerance, keep, MOST)
+                }
+            }
+        });
+        match made {
+            Ok(made) => Ok(Ok(made)),
+            Err(SolidError::InvalidInput { .. }) => Ok(Err(Error::Argument)),
+            Err(e) => Err(e),
+        }
+    })??;
+    if let RebuildAsk::ByTolerance { tolerance, .. } = ask {
+        if made.bound > tolerance {
+            return Err(Error::PastTolerance { bound: made.bound });
+        }
+    }
+    if !made.ends_held {
+        return Err(Error::Unsupported(
+            "an end the fit cannot bring to leave along its direction",
+        ));
+    }
+    let Vec3 { x, y, z } = made.place;
+    Ok(Rebuilt {
+        bound: made.bound,
+        farthest: Farthest {
+            parameter: made.at,
+            place: [x, y, z],
+            distance: made.reached,
+        },
+        closing: match made.seam {
+            Seam::Open => Closing::Open,
+            Seam::Corner => Closing::Corner,
+            Seam::Smooth => Closing::Smooth,
+        },
+        held: made.held,
+        before: size_of(source),
+        after: SplineSize {
+            degree,
+            points: made.count(),
+        },
+        curve: record_of(&made.curve)?,
+    })
+}
+
+/// The degree and the control points of a curve that has them, those a closed periodic one
+/// repeats counted once.
+fn size_of(curve: &Curve) -> Option<SplineSize> {
+    let spline = |knots: &[f64], stored: usize, distinct: Option<usize>| {
+        Some(SplineSize {
+            degree: knots.len().checked_sub(stored.checked_add(1)?)?,
+            points: distinct.unwrap_or(stored),
+        })
+    };
+    match curve {
+        Curve::Line { .. } => Some(SplineSize {
+            degree: 1,
+            points: 2,
+        }),
+        Curve::Polyline { points } => Some(SplineSize {
+            degree: 1,
+            points: points.len(),
+        }),
+        Curve::Spline { knots, points } => {
+            spline(knots, points.len(), periodic_points(knots, points))
+        }
+        Curve::RationalSpline { knots, homogeneous } => spline(
+            knots,
+            homogeneous.len(),
+            periodic_points(knots, homogeneous),
+        ),
+        Curve::Circle { .. } | Curve::Ellipse { .. } | Curve::SurfaceIntersection { .. } => None,
+    }
 }
 
 pub use solidcore_record::curve_query::FitSplineBounds;
@@ -915,6 +1080,15 @@ mod tests {
         assert_eq!(rebuild(&c, MAX_SPLINE_DEGREE + 1, 1), Err(Error::Argument));
         let closed = closed_cv_curve(&SQUARE, 3).unwrap();
         assert_eq!(rebuild(&closed, 3, 3), Err(Error::Argument));
+    }
+
+    /// A rational quarter circle of radius 10 rebuilt as a polynomial cubic: through its two
+    /// ends, every sampled point within the bound of the arc's point at the same parameter,
+    /// and so within it of the circle. The bound follows the largest sample: at most a
+    /// thirty-second above it, as the kernel says. Twice the spans bring it down by about
+    /// `2^4`, the fourth power of the span a smooth curve's cubic fit has; a tenth is asked.
+    #[test]
+    fn a_rational_arc_is_rebuilt_as_a_polynomial_spline() {
         let w = std::f64::consts::FRAC_1_SQRT_2;
         let arc = Curve::RationalSpline {
             knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
@@ -924,7 +1098,30 @@ mod tests {
                 [0.0, 10.0, 0.0, 1.0],
             ],
         };
-        assert_eq!(rebuild(&arc, 3, 2), Err(Error::Argument));
+        let mut bounds = Vec::new();
+        for spans in [4, 8, 16] {
+            let (c, bound) = rebuild(&arc, 3, spans).unwrap();
+            let Curve::Spline { points, .. } = &c else {
+                panic!("a polynomial spline: {c:?}")
+            };
+            assert_eq!(points.len(), spans + 3);
+            let mut largest = 0.0_f64;
+            for i in 0..=2000 {
+                let t = f64::from(i) / 2000.0;
+                let ([x, y, z], [a, b, _]) = (at(&c, t), at(&arc, t));
+                let gap = ((x - a) * (x - a) + (y - b) * (y - b) + z * z).sqrt();
+                assert!(gap <= bound + 1e-13, "at {t}: {gap} past {bound}");
+                assert!(((x * x + y * y).sqrt() - 10.0).abs() <= bound + 1e-13);
+                largest = largest.max(gap);
+            }
+            assert!(bound <= 1.04 * largest + 1e-12, "{bound} for {largest}");
+            for (t, end) in [(0.0, [10.0, 0.0]), (1.0, [0.0, 10.0])] {
+                let [x, y, _] = at(&c, t);
+                assert!((x - end[0]).abs() < 1e-14 && (y - end[1]).abs() < 1e-14);
+            }
+            bounds.push(bound);
+        }
+        assert!(bounds.windows(2).all(|w| w[1] < 0.1 * w[0]), "{bounds:?}");
     }
 
     /// One arch over the x axis, y = 3 s (1 - s) at x = 3 s: against its chord the control

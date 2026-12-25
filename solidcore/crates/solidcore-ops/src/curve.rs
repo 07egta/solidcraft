@@ -153,10 +153,10 @@ pub fn move_cv(curve: &Curve, index: usize, to: [f64; 3]) -> Result<Curve> {
     Ok(moved)
 }
 
-/// The index of the copy of control point `index` of a closed periodic spline: one whose knots
-/// are periodic ([`solidcore::nurbs::knots::is_periodic`]) and whose last `degree` points
-/// repeat its first `degree`. `None` for another spline, or a point that is not repeated.
-fn periodic_twin(knots: &[f64], points: &[[f64; 3]], index: usize) -> Option<usize> {
+/// How many different control points a closed periodic spline has: one whose knots are periodic
+/// ([`solidcore::nurbs::knots::is_periodic`]) and whose last `degree` points repeat its first
+/// `degree`. `None` for another spline.
+pub(crate) fn periodic_points<P: PartialEq>(knots: &[f64], points: &[P]) -> Option<usize> {
     let degree = knots.len().checked_sub(points.len() + 1)?;
     let distinct = points.len().checked_sub(degree)?;
     if !solidcore::nurbs::knots::is_periodic(knots, degree) {
@@ -164,9 +164,14 @@ fn periodic_twin(knots: &[f64], points: &[[f64; 3]], index: usize) -> Option<usi
     }
     let repeats =
         (0..degree).all(|i| points.get(i).is_some() && points.get(i) == points.get(i + distinct));
-    if !repeats {
-        return None;
-    }
+    repeats.then_some(distinct)
+}
+
+/// The index of the copy of control point `index` of a closed periodic spline
+/// ([`periodic_points`]). `None` for another spline, or a point that is not repeated.
+fn periodic_twin(knots: &[f64], points: &[[f64; 3]], index: usize) -> Option<usize> {
+    let distinct = periodic_points(knots, points)?;
+    let degree = points.len().checked_sub(distinct)?;
     if index < degree {
         Some(index + distinct)
     } else {

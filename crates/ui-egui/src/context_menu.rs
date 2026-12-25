@@ -1568,6 +1568,10 @@ fn viewport_items(app: &SolveApp) -> Vec<Item> {
         if matches!(sel, [Sel::Face { .. }]) {
             v.push(cmd(app, "form.edit_face", "Convert to Freeform").on(app.session.forms_prototype.is_none()));
         }
+        // A freeform face that is not trimmed takes a new control net; no other face does.
+        if crate::dialogs_rebuild_surface::takes(&app.session, sel) {
+            v.push(cmd(app, crate::dialogs_rebuild_surface::COMMAND, "Rebuild Surface"));
+        }
         v.push(cmd(app, "solid.shell", "Shell"));
         v.push(cmd(app, "solid.dome", "Dome"));
         if crate::joint_handles::selected_occurrence(app).is_some() {
@@ -5389,6 +5393,39 @@ mod tests {
         }
         h.app.session.selection = all;
         assert!(!offered(&h.app));
+    }
+
+    /// Rebuild Surface is in the menu of a freeform face that is not trimmed, and of several of
+    /// one body, and opens on them; a flat or a round face's menu leaves it out.
+    #[test]
+    fn rebuild_surface_is_in_a_freeform_faces_menu_only() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.run("sketch.create", json!({"plane": "XY", "name": "Open"})).unwrap();
+        let made = h.app.run("sketch.spline.fit_point", json!({"points": [[0, 0], [10, 5], [20, 0], [30, 5]]})).unwrap();
+        h.app.run("sketch.finish", json!({})).unwrap();
+        let curve = made["created"]["curves"][0].clone();
+        h.app.run("surface.extrude", json!({"sketch": "Open", "curves": [curve], "distance": 10, "body_name": "Sheet"})).unwrap();
+        h.app.run("solid.cylinder", json!({"base": [60, 0, 0], "diameter": 30, "height": 20, "body_name": "Round"})).unwrap();
+        let state = crate::open_meshing::session_world(&h.app.session);
+        let face = |body: &str, index: usize| {
+            let f = state.body(body).unwrap().body.faces(0.1).unwrap().into_iter().find(|f| f.index == index).unwrap();
+            Sel::Face { body: body.into(), index, point: f.centroid }
+        };
+        let offered = |app: &SolveApp| items(app, &Target::Viewport).iter().any(|i| i.id == "surface.rebuild" && i.enabled);
+        h.app.session.selection = vec![face("Sheet", 0)];
+        assert!(offered(&h.app));
+        for index in 0..3 {
+            h.app.session.selection = vec![face("Round", index)];
+            assert!(!offered(&h.app), "face {index} of a cylinder");
+        }
+        h.app.session.selection = vec![face("Sheet", 0), face("Round", 0)];
+        assert!(!offered(&h.app), "faces of two bodies");
+        h.app.session.selection = vec![face("Sheet", 0)];
+        let item = items(&h.app, &Target::Viewport).into_iter().find(|i| i.id == "surface.rebuild").unwrap();
+        run_item(&mut h.app, &item, pos2(400.0, 300.0));
+        let d = h.app.dialog.as_ref().expect("the menu opens the dialog");
+        assert_eq!(d.command(), Some("surface.rebuild"));
+        assert_eq!(d.inputs[0].items, [face("Sheet", 0)]);
     }
 
     #[test]

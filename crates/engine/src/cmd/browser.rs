@@ -3000,8 +3000,11 @@ fn repair_body(s: &mut Session, p: &Value) -> Result<Value> {
     let report = s
         .model
         .result(feature)
-        .and_then(|r| r.repair.clone())
+        .and_then(|r| r.work.clone())
         .ok_or_else(|| crate::EngineError::Other(format!("{cmd}: the feature kept no report of the repair")))?;
+    let solidcraft_doc::WorkReport::Repair(report) = report.as_ref() else {
+        return Err(crate::EngineError::Other(format!("{cmd}: the feature kept another report than the repair's")));
+    };
     let repaired = s.model.state().body(&name).map(|b| b.body.clone());
     let volume = repaired.filter(|_| report.closed).and_then(|b| solidcraft_kernel::measure(&b).ok()).map(|m| m.volume);
     let surface = |k: SurfaceKind| format!("{k:?}").to_lowercase();

@@ -25,7 +25,7 @@ pub mod fit;
 pub mod layout;
 pub mod source;
 
-pub use source::SourceMesh;
+pub use source::{SourceMesh, NOT_MANIFOLD};
 
 const OPERATION: &str = "form mesh cage";
 

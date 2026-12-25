@@ -317,6 +317,7 @@ capture_position
   placement: capture.ox, capture.oy, capture.oz
 import
 mesh_convert
+mesh_convert_nurbs
 mesh_reduce
 mesh_import
 repair

@@ -74,12 +74,26 @@ pub(super) fn fields(d: &mut Dialog) -> Option<Vec<Field<'_>>> {
             }
             fields
         }
-        Kind::MeshConvert { tolerance, method, repair } => vec![
-            Field::choice("mesh_convert_method", tr!("ui.mesh_convert.method"), method, &super::MESH_CONVERT_METHOD_LABELS)
-                .with_help(tr!("ui.mesh_convert.method_tip")),
-            Field::expr("tolerance", "Tolerance", tolerance, ""),
-            Field::section("mesh_convert_options", "Options", true, vec![Field::toggle("repair", "Repair mesh first", repair)]),
-        ],
+        Kind::MeshConvert { tolerance, method, repair, nurbs } => {
+            let patches = crate::dialogs_mesh_convert::makes_patches(*method);
+            let mut fields = vec![
+                Field::choice("mesh_convert_method", tr!("ui.mesh_convert.method"), method, &crate::dialogs_mesh_convert::METHOD_LABELS)
+                    .with_help(tr!("ui.mesh_convert.method_use_tip")),
+                Field::expr("tolerance", "Tolerance", tolerance, ""),
+            ];
+            if patches {
+                fields.extend([
+                    Field::expr("mesh_convert_faces", "Faces", &mut nurbs.faces, solidcraft_ui_text::tr_label("Automatic"))
+                        .with_quantity(Quantity::Unitless)
+                        .with_help(tr!("ui.mesh_convert.faces_tip")),
+                    Field::expr("mesh_convert_crease", "ui.mesh_convert.crease_angle", &mut nurbs.crease_angle, "")
+                        .with_quantity(Quantity::Angle)
+                        .with_help(tr!("ui.mesh_convert.crease_tip")),
+                ]);
+            }
+            fields.push(Field::section("mesh_convert_options", "Options", true, vec![Field::toggle("repair", "Repair mesh first", repair)]));
+            fields
+        }
         Kind::MeshReduce { mode, count, percentage } => {
             let target = if *mode == 0 {
                 Field::expr("percentage", "Retained percentage", percentage, "")

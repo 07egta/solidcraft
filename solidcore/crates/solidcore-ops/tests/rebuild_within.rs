@@ -1,7 +1,8 @@
 //! A curve rebuilt to a degree and a tolerance instead of a span count: the rebuilt curve is a
 //! clamped spline of that degree on `[0, 1]` within the tolerance of the curve at every
 //! parameter (the kernel's certified bound), and leaves or reaches each given end along the
-//! given direction.
+//! given direction. And any curve of the record over an interval, open or closed, rebuilt on a
+//! count of control points or to a tolerance (`rebuild_curve`).
 
 #![allow(
     clippy::unwrap_used,
@@ -12,12 +13,14 @@
     clippy::disallowed_methods
 )]
 
+use solidcore::eval::CurveEval;
 use solidcore::math::det;
 use solidcore_ops::curve_fit::{
-    closed_cv_curve, curve_distance, ep_curve, ep_curve_with_ends, rebuild_within,
+    closed_cv_curve, curve_distance, ep_curve, ep_curve_with_ends, rebuild_curve, rebuild_within,
+    Closing, RebuildAsk, RebuildEnds, Rebuilt, SplineSize,
 };
 use solidcore_ops::Error;
-use solidcore_record::brep::{Curve, Natural, MAX_SPLINE_DEGREE};
+use solidcore_record::brep::{Curve, Frame, Natural, MAX_SPLINE_DEGREE};
 
 /// Nine points on a circle of radius 50 about the origin, from 0 to 120 degrees.
 fn arc_points() -> Vec<[f64; 3]> {
@@ -44,6 +47,13 @@ fn spline(c: &Curve) -> (&[f64], &[[f64; 3]]) {
         panic!("a spline: {c:?}")
     };
     (knots.as_slice(), points.as_slice())
+}
+
+/// The point of the record curve `c` at `t`, by the kernel's evaluator of records.
+fn at(c: &Curve, t: f64) -> [f64; 3] {
+    let curve = CurveEval::new(&solidcore_convert::curve(c).unwrap()).unwrap();
+    let p = curve.point(t).unwrap();
+    [p.x, p.y, p.z]
 }
 
 /// The rebuilt curve is a clamped spline of `degree` on `[0, 1]`.
@@ -286,20 +296,7 @@ fn bad_arguments_are_refused() {
             "{degree} {tolerance} {start:?} {end:?}"
         );
     }
-    // a rational arc and a closed curve are not taken
-    let w = std::f64::consts::FRAC_1_SQRT_2;
-    let arc = Curve::RationalSpline {
-        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-        homogeneous: vec![
-            [10.0, 0.0, 0.0, 1.0],
-            [10.0 * w, 10.0 * w, 0.0, w],
-            [0.0, 10.0, 0.0, 1.0],
-        ],
-    };
-    assert_eq!(
-        rebuild_within(&arc, 3, 1e-3, None, None).err(),
-        Some(Error::Argument)
-    );
+    // a closed curve is not taken
     let square = [
         [0.0, 0.0, 0.0],
         [10.0, 0.0, 0.0],
@@ -309,6 +306,52 @@ fn bad_arguments_are_refused() {
     let closed = closed_cv_curve(&square, 3).unwrap();
     assert_eq!(
         rebuild_within(&closed, 3, 1e-3, None, None).err(),
+        Some(Error::Argument)
+    );
+}
+
+/// A rational quarter circle of radius 10 is rebuilt as a polynomial spline within each
+/// tolerance, free and held to the arc's end tangents (up at (10, 0), back along x at (0, 10)):
+/// every sampled point is within the bound of the circle, and the held ends' legs run along
+/// their directions. A weight that is not positive is no curve the record takes.
+#[test]
+fn a_rational_arc_is_rebuilt_within_the_tolerance() {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let arc = |w: f64| Curve::RationalSpline {
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        homogeneous: vec![
+            [10.0, 0.0, 0.0, 1.0],
+            [10.0 * w, 10.0 * w, 0.0, w],
+            [0.0, 10.0, 0.0, 1.0],
+        ],
+    };
+    let (up, back) = ([0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]);
+    for (start, end) in [(None, None), (Some(up), Some(back))] {
+        let mut counts = Vec::new();
+        for tolerance in [1e-2, 1e-4, 1e-6] {
+            let (c, bound) = rebuild_within(&arc(w), 3, tolerance, start, end).unwrap();
+            assert!(bound <= tolerance, "{bound} past {tolerance}");
+            clamped_on_unit(&c, 3);
+            for i in 0..=500 {
+                let [x, y, z] = at(&c, f64::from(i) / 500.0);
+                let off = ((x * x + y * y).sqrt() - 10.0).abs().max(z.abs());
+                assert!(off <= bound + 1e-13, "{off} past {bound}");
+            }
+            let (_, points) = spline(&c);
+            if start.is_some() {
+                let (first, last) = (points[1], points[points.len() - 2]);
+                assert!(
+                    (first[0] - 10.0).abs() < 1e-13 && first[1] > 0.0,
+                    "{first:?}"
+                );
+                assert!((last[1] - 10.0).abs() < 1e-13 && last[0] > 0.0, "{last:?}");
+            }
+            counts.push(points.len());
+        }
+        assert!(counts.windows(2).all(|w| w[0] < w[1]), "{counts:?}");
+    }
+    assert_eq!(
+        rebuild_within(&arc(-1.0), 3, 1e-3, None, None).err(),
         Some(Error::Argument)
     );
 }
@@ -335,4 +378,311 @@ fn curve_distance_between_two_rebuilds_is_within_their_tolerances() {
         curve_distance(&coarse, &line),
         Err(Error::Argument)
     ));
+}
+
+const TAU: f64 = std::f64::consts::TAU;
+const QUARTER: f64 = std::f64::consts::FRAC_PI_2;
+
+fn by_count(degree: usize, points: usize) -> RebuildAsk {
+    RebuildAsk::ByCount { degree, points }
+}
+
+fn by_tolerance(degree: usize, tolerance: f64) -> RebuildAsk {
+    RebuildAsk::ByTolerance { degree, tolerance }
+}
+
+/// A frame at (5, -3, 2) whose x axis is the z axis' and whose y axis is the x axis'.
+fn frame() -> Frame {
+    Frame {
+        origin: [5.0, -3.0, 2.0],
+        x_axis: [0.0, 0.0, 1.0],
+        y_axis: [1.0, 0.0, 0.0],
+    }
+}
+
+/// Every sampled point of the rebuilt curve is within its bound of the source's point at the
+/// same share of the interval; the farthest sample is where and as far as the answer says; the
+/// bound is no more than a thirty-second and rounding above it.
+fn follows(source: &Curve, [lo, hi]: [f64; 2], r: &Rebuilt) {
+    let gap = |a: [f64; 3], b: [f64; 3]| {
+        let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    };
+    let mut most = 0.0_f64;
+    for i in 0..=2000 {
+        let x = f64::from(i) / 2000.0;
+        let d = gap(at(&r.curve, x), at(source, lo + (hi - lo) * x));
+        assert!(d <= r.bound + 1e-11, "at {x}: {d} past {}", r.bound);
+        most = most.max(d);
+    }
+    let far = r.farthest;
+    assert!((lo..=hi).contains(&far.parameter), "{far:?}");
+    assert!(gap(at(source, far.parameter), far.place) < 1e-11, "{far:?}");
+    let there = at(&r.curve, (far.parameter - lo) / (hi - lo));
+    assert!(
+        (gap(there, far.place) - far.distance).abs() < 1e-11,
+        "{far:?}"
+    );
+    assert!(far.distance >= 0.96 * most - 1e-11, "{far:?} of {most}");
+    assert!(
+        r.bound <= 1.04 * far.distance + 1e-11,
+        "{} of {far:?}",
+        r.bound
+    );
+}
+
+/// How far the least-squares cubic on `n` even periodic spans is from the unit circle at its
+/// angle: `φ⁴ / A (2 + cos h) / 3 - 1`, `h = 2 π / n`, `φ = sin(h/2) / (h/2)`, `A = (2416 + 2
+/// (1191 cos h + 120 cos 2h + cos 3h)) / 5040`, reached at the knots; about `h⁴ / 720`. The
+/// kernel's tests of `nurbs::crv_fit::rebuild` derive it.
+fn cubic_off_circle(n: usize) -> f64 {
+    let h = TAU / n as f64;
+    let phi = det::sin(h / 2.0) / (h / 2.0);
+    let a = (2416.0 + 2.0 * (1191.0 * det::cos(h) + 120.0 * det::cos(2.0 * h) + det::cos(3.0 * h)))
+        / 5040.0;
+    det::powi(phi, 4) / a * (2.0 + det::cos(h)) / 3.0 - 1.0
+}
+
+/// A whole circle, and a whole ellipse from any angle on, on 12 points: closed periodic cubics.
+/// The ellipse is the circle's image under the map that scales the axes, and least squares
+/// commutes with it, so its cubic is the circle's scaled too: at the knot on the major axis it is
+/// off by the circle's share of the major radius, and nowhere by more.
+#[test]
+fn a_circle_and_an_ellipse_are_rebuilt_closed() {
+    let share = cubic_off_circle(12);
+    let circle = Curve::Circle {
+        frame: frame(),
+        radius: 20.0,
+    };
+    let ellipse = Curve::Ellipse {
+        frame: frame(),
+        radii: [20.0, 8.0],
+    };
+    for (source, from) in [
+        (&circle, 0.0),
+        (&circle, -1.0),
+        (&ellipse, 0.0),
+        (&ellipse, TAU / 4.0),
+    ] {
+        let interval = [from, from + TAU];
+        let r = rebuild_curve(source, interval, by_count(3, 12), RebuildEnds::Kept).unwrap();
+        assert_eq!(r.closing, Closing::Smooth);
+        assert_eq!(
+            (r.before, r.after),
+            (
+                None,
+                SplineSize {
+                    degree: 3,
+                    points: 12
+                }
+            )
+        );
+        let (knots, points) = spline(&r.curve);
+        assert_eq!((knots.len(), points.len()), (19, 15));
+        assert_eq!(points[..3], points[12..]);
+        assert_eq!(r.curve.natural(), Natural::Range(0.0, 1.0));
+        let want = 20.0 * share;
+        assert!(
+            (0.999 * want..=1.033 * want).contains(&r.bound),
+            "{} of {want}",
+            r.bound
+        );
+        follows(source, interval, &r);
+    }
+}
+
+/// A quarter of a circle to a tolerance, its ends held to the circle's own directions there.
+#[test]
+fn an_arc_is_rebuilt_open_along_its_own_directions() {
+    let circle = Curve::Circle {
+        frame: frame(),
+        radius: 20.0,
+    };
+    let interval = [0.0, QUARTER];
+    let mut last = 0;
+    for tolerance in [1e-1, 1e-3, 1e-5] {
+        let ask = by_tolerance(3, tolerance);
+        let r = rebuild_curve(&circle, interval, ask, RebuildEnds::Kept).unwrap();
+        assert!(r.bound <= tolerance && r.closing == Closing::Open, "{r:?}");
+        assert_eq!(r.held, [true, true]);
+        clamped_on_unit(&r.curve, 3);
+        follows(&circle, interval, &r);
+        let (_, p) = spline(&r.curve);
+        assert_eq!(p.len(), r.after.points);
+        assert!(p.len() >= last, "{} after {last}", p.len());
+        last = p.len();
+        // from (5, -3, 22) along x to (25, -3, 2) against z
+        let (first, end) = (p[1], p[p.len() - 2]);
+        assert!(
+            (first[2] - 22.0).abs() < 1e-13 && first[0] > 5.0,
+            "{first:?}"
+        );
+        assert!((end[0] - 25.0).abs() < 1e-13 && end[2] > 2.0, "{end:?}");
+        assert!(p.iter().all(|p| (p[1] + 3.0).abs() < 1e-13));
+    }
+}
+
+/// A line over its own range on two points is its two ends, and over a part of its range (0.25
+/// to 1.5 of a line 8 long) the points there; a polyline of evenly spaced knots on its own
+/// count of points is itself, closed with a corner where it ends at its start.
+#[test]
+fn a_line_and_a_polyline_are_themselves() {
+    let line = Curve::Line {
+        start: [1.0, 2.0, 3.0],
+        end: [9.0, 2.0, 3.0],
+    };
+    let r = rebuild_curve(&line, [0.0, 1.0], by_count(1, 2), RebuildEnds::Free).unwrap();
+    assert_eq!(spline(&r.curve).1, [[1.0, 2.0, 3.0], [9.0, 2.0, 3.0]]);
+    let two = SplineSize {
+        degree: 1,
+        points: 2,
+    };
+    assert_eq!(
+        (r.before, r.after, r.closing),
+        (Some(two), two, Closing::Open)
+    );
+    assert!(r.bound < 1e-13 && r.farthest.distance < 1e-13);
+    let r = rebuild_curve(&line, [0.25, 1.5], by_count(3, 4), RebuildEnds::Kept).unwrap();
+    let (_, p) = spline(&r.curve);
+    for (p, x) in p.iter().zip([3.0, 19.0 / 3.0, 29.0 / 3.0, 13.0]) {
+        assert!(
+            (p[0] - x).abs() < 1e-13 && p[1] == 2.0 && p[2] == 3.0,
+            "{p:?}"
+        );
+    }
+    let square = Curve::Polyline {
+        points: vec![
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ],
+    };
+    let r = rebuild_curve(&square, [0.0, 4.0], by_count(1, 5), RebuildEnds::Free).unwrap();
+    assert_eq!((r.closing, r.before), (Closing::Corner, Some(r.after)));
+    let (_, p) = spline(&r.curve);
+    assert_eq!(p[0], p[4]);
+    let Curve::Polyline { points } = &square else {
+        panic!("a polyline")
+    };
+    for (a, b) in p.iter().zip(points) {
+        assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-13), "{a:?} {b:?}");
+    }
+}
+
+/// A closed periodic spline on its own degree and count is itself, repeated points and all; so
+/// is an open one. A rational circle of nine points, closed smoothly, becomes a polynomial
+/// spline that follows it, and half of it an open one.
+#[test]
+fn splines_open_closed_and_rational_are_rebuilt() {
+    let ring: Vec<[f64; 3]> = (0..7)
+        .map(|i| {
+            let (s, c) = det::sin_cos(TAU * f64::from(i) / 7.0);
+            [30.0 * c, 20.0 * s, f64::from(i % 2)]
+        })
+        .collect();
+    let closed = closed_cv_curve(&ring, 3).unwrap();
+    let own = SplineSize {
+        degree: 3,
+        points: 7,
+    };
+    let r = rebuild_curve(&closed, [0.0, 1.0], by_count(3, 7), RebuildEnds::Kept).unwrap();
+    assert_eq!(
+        (r.closing, r.before, r.after),
+        (Closing::Smooth, Some(own), own)
+    );
+    assert_eq!(spline(&r.curve).0, spline(&closed).0);
+    for (a, b) in spline(&r.curve).1.iter().zip(spline(&closed).1) {
+        assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-11), "{a:?} {b:?}");
+    }
+    // on fewer points it is another curve, still closed
+    let r = rebuild_curve(&closed, [0.0, 1.0], by_count(4, 6), RebuildEnds::Free).unwrap();
+    assert!(r.closing == Closing::Smooth && r.after.points == 6);
+    follows(&closed, [0.0, 1.0], &r);
+
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let homogeneous = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 0.0],
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, [x, y])| {
+        let w = if i % 2 == 1 { w } else { 1.0 };
+        [10.0 * x * w, 10.0 * y * w, 0.0, w]
+    })
+    .collect();
+    let circle = Curve::RationalSpline {
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+        homogeneous,
+    };
+    let nine = Some(SplineSize {
+        degree: 2,
+        points: 9,
+    });
+    for (interval, closing) in [([0.0, 4.0], Closing::Smooth), ([0.5, 2.5], Closing::Open)] {
+        let ask = by_tolerance(3, 1e-3);
+        let r = rebuild_curve(&circle, interval, ask, RebuildEnds::Kept).unwrap();
+        assert_eq!((r.closing, r.before), (closing, nine));
+        assert!(r.bound <= 1e-3, "{}", r.bound);
+        follows(&circle, interval, &r);
+        let (_, p) = spline(&r.curve);
+        assert!(p.iter().all(|p| p[2] == 0.0));
+    }
+}
+
+#[test]
+fn a_rebuild_of_any_curve_refuses_bad_arguments() {
+    let circle = Curve::Circle {
+        frame: frame(),
+        radius: 20.0,
+    };
+    let turn = [0.0, TAU];
+    let arc = [0.0, QUARTER];
+    for (interval, ask, ends) in [
+        (turn, by_count(0, 9), RebuildEnds::Free),
+        (turn, by_count(MAX_SPLINE_DEGREE + 1, 40), RebuildEnds::Free),
+        (turn, by_count(usize::MAX, 40), RebuildEnds::Free),
+        (turn, by_count(3, 3), RebuildEnds::Free),
+        (turn, by_count(3, 4097), RebuildEnds::Free),
+        (turn, by_count(3, usize::MAX), RebuildEnds::Free),
+        (arc, by_count(3, 3), RebuildEnds::Free),
+        (arc, by_count(2, 3), RebuildEnds::Kept),
+        (arc, by_count(1, 9), RebuildEnds::Kept),
+        (arc, by_tolerance(1, 1e-2), RebuildEnds::Kept),
+        (turn, by_tolerance(3, 0.0), RebuildEnds::Free),
+        (turn, by_tolerance(3, -1.0), RebuildEnds::Free),
+        (turn, by_tolerance(3, f64::NAN), RebuildEnds::Free),
+        (turn, by_tolerance(3, f64::INFINITY), RebuildEnds::Free),
+        ([0.0, 7.0], by_count(3, 9), RebuildEnds::Free),
+        ([1.0, 1.0], by_count(3, 9), RebuildEnds::Free),
+        ([1.0, 0.0], by_count(3, 9), RebuildEnds::Free),
+        ([f64::NAN, 1.0], by_count(3, 9), RebuildEnds::Free),
+    ] {
+        assert_eq!(
+            rebuild_curve(&circle, interval, ask, ends).err(),
+            Some(Error::Argument),
+            "{interval:?} {ask:?} {ends:?}"
+        );
+    }
+    let flat = Curve::Circle {
+        frame: frame(),
+        radius: -1.0,
+    };
+    let refused = rebuild_curve(&flat, turn, by_count(3, 9), RebuildEnds::Free);
+    assert_eq!(refused.err(), Some(Error::Argument));
+    // a tolerance no count reaches, with the bound of the fit it stopped at
+    let past = rebuild_curve(&circle, turn, by_tolerance(3, 1e-18), RebuildEnds::Free);
+    assert!(
+        matches!(past, Err(Error::PastTolerance { bound }) if bound > 1e-18 && bound.is_finite()),
+        "{past:?}"
+    );
 }

@@ -3431,6 +3431,72 @@ fn match_surface_dialog_defaults_picks_and_edit_values() {
     assert_eq!(cmds[0].1, json!({"body":"Sheet", "faces":[], "target":"Target", "edges":[[5.0,0.0,0.0]], "order":"g3"}));
 }
 
+/// Rebuild Surface sends the faces of one body with the net asked for, and Edit Feature brings
+/// every stored value back.
+#[test]
+fn rebuild_surface_dialog_sends_its_net_and_reopens_its_values() {
+    use solidcraft_engine::doc::{BodyName, FacePick, FeatureKind, IDENTITY, NetContinuity, NetCounts};
+    let mut app = app_with(json!([{"command":"solid.box", "params":{"length":10,"width":10,"height":10,"body_name":"Block"}}]));
+    let top = Vec3::new(5.0, 5.0, 10.0);
+    let face = Sel::Face { body: "Block".into(), index: 0, point: top };
+    let mut d = start(&mut app, vec![face.clone()], "surface.rebuild");
+    assert_eq!(d.inputs.len(), 1);
+    assert_eq!(d.inputs[0].items, vec![face]);
+    let sent = |app: &SolveApp, d: &Dialog| apply_commands(app, d).unwrap().remove(0);
+    let (id, p) = sent(&app, &d);
+    assert_eq!(id, "surface.rebuild");
+    assert_eq!(
+        p,
+        json!({"body":"Block", "faces":[[5.0,5.0,10.0]], "degree":{"u":3,"v":3}, "spans":{"u":4,"v":4},
+               "tolerance":"0.05 mm", "continuity":"keep"})
+    );
+    d.inputs[0].items.push(Sel::Face { body: "Other".into(), index: 0, point: top });
+    assert_eq!(apply_commands(&app, &d).unwrap_err(), "The faces must be on one body: rebuild each body on its own.");
+    d.inputs[0].items.clear();
+    assert_eq!(apply_commands(&app, &d).unwrap_err(), "Select the faces to rebuild first.");
+
+    let mut feature = FeatureKind::SurfaceRebuild {
+        body: BodyName::from("Block"),
+        faces: vec![FacePick(top)],
+        degree: NetCounts { u: 5, v: 1 },
+        spans: NetCounts { u: 7, v: 2 },
+        tolerance: "0.2 mm".into(),
+        continuity: NetContinuity::G0,
+    };
+    let (kind, inputs, extra) = crate::dialogs_surface::for_feature(&app, &feature, &IDENTITY, &[]).unwrap();
+    let Kind::Surface(k) = kind else { panic!("expected a surface dialog") };
+    let cmds = crate::dialogs_surface::commands(&app, &k, &inputs, &extra).unwrap();
+    assert_eq!(
+        cmds[0].1,
+        json!({"body":"Block", "faces":[[5.0,5.0,10.0]], "degree":{"u":5,"v":1}, "spans":{"u":7,"v":2},
+               "tolerance":"0.2 mm", "continuity":"g0"})
+    );
+    // A saved face that is gone: no form that would drop it from the feature.
+    if let FeatureKind::SurfaceRebuild { faces, .. } = &mut feature {
+        faces.push(FacePick(Vec3::new(500.0, 0.0, 0.0)));
+    }
+    assert!(crate::dialogs_surface::for_feature(&app, &feature, &IDENTITY, &[]).is_none());
+}
+
+/// A Rebuild Surface tolerance is a length of the design: a bare value is in its unit, and a new
+/// dialog's own 0.05 mm shows in it.
+#[test]
+fn rebuild_surface_tolerance_is_a_length_in_the_design_unit() {
+    let mut app = app_with(json!([{"command":"solid.box", "params":{"length":10,"width":10,"height":10,"body_name":"Block"}}]));
+    app.session.execute("document.units", &json!({"units":"in"})).unwrap();
+    let face = Sel::Face { body: "Block".into(), index: 0, point: Vec3::new(5.0, 5.0, 10.0) };
+    let mut d = start(&mut app, vec![face], "surface.rebuild");
+    let mm = |app: &SolveApp, d: &Dialog| {
+        let p = apply_commands(app, d).unwrap().remove(0).1;
+        app.session.doc.eval(p["tolerance"].as_str().unwrap(), ValueKind::Length).unwrap()
+    };
+    assert!((mm(&app, &d) - 0.05).abs() < 1e-9);
+    let Kind::Surface(crate::dialogs_surface::Surf::Rebuild(o)) = &mut d.kind else { panic!("expected the Rebuild dialog") };
+    assert!(o.tolerance.ends_with(" in"), "{}", o.tolerance);
+    o.tolerance = "0.1".into();
+    assert!((mm(&app, &d) - 2.54).abs() < 1e-9);
+}
+
 /// A Fair tolerance is a length: a bare value follows the design unit on OK, like Stitch's.
 #[test]
 fn fair_surface_tolerance_is_a_length_in_the_design_unit() {
@@ -7353,6 +7419,64 @@ fn mesh_conversion_direct_and_dialog_commands_use_source_bound_names() {
     assert!(dialog.app.dialog.is_none());
     let state = dialog.app.session.model.state();
     assert!(solidcraft_engine::doc::naming::face_names(state.body("Mesh").unwrap()).iter().all(|name| name.contains(":mesh:")));
+}
+
+/// Convert Mesh's NURBS method: its Faces and Crease angle rows show for it alone, Faces left
+/// empty is the command's automatic number, and a number outside 6 to 6000 is refused in words.
+#[test]
+fn convert_mesh_nurbs_patches_send_their_own_rows() {
+    let mut h = mesh_conversion_harness();
+    h.app.session.selection = vec![Sel::Body { name: "Mesh".into() }];
+    h.app.start("mesh.convert");
+    h.frames(2);
+    let row = |label: &str| crate::scenario::rect_of(&format!("dialog:row:{label}")).is_some();
+    assert!(row("Tolerance") && !row("Faces") && !row("ui.mesh_convert.crease_angle"), "Standard has neither row");
+    let pick = |h: &mut crate::scenario::Harness, label: &str| {
+        let index = crate::dialogs_mesh_convert::METHOD_LABELS.iter().position(|l| *l == label).unwrap();
+        let Some(Kind::MeshConvert { method, .. }) = h.app.dialog.as_mut().map(|d| &mut d.kind) else { panic!("Convert Mesh") };
+        *method = index;
+        crate::scenario::clear_handles();
+        h.frames(2);
+    };
+    let sent = |h: &crate::scenario::Harness| apply_commands(&h.app, h.app.dialog.as_ref().unwrap()).map(|mut c| c.remove(0).1);
+    pick(&mut h, "ui.mesh_convert.method.nurbs");
+    assert!(row("Faces") && row("ui.mesh_convert.crease_angle"), "NURBS patches has both");
+    assert_eq!(sent(&h).unwrap(), json!({"body":"Mesh","tolerance":"0.05 mm","method":"nurbs","crease_angle":"30 deg"}));
+    let typed = |h: &mut crate::scenario::Harness, faces: &str, crease: &str| {
+        let Some(Kind::MeshConvert { nurbs, .. }) = h.app.dialog.as_mut().map(|d| &mut d.kind) else { panic!("Convert Mesh") };
+        (nurbs.faces, nurbs.crease_angle) = (faces.into(), crease.into());
+    };
+    typed(&mut h, " 24 ", "");
+    assert_eq!(sent(&h).unwrap(), json!({"body":"Mesh","tolerance":"0.05 mm","method":"nurbs","faces":24}));
+    for wrong in ["5", "6001", "2.5", "many"] {
+        typed(&mut h, wrong, "30 deg");
+        assert_eq!(sent(&h).unwrap_err(), "Enter a whole number of faces from 6 to 6000, or leave it empty.", "{wrong}");
+    }
+    // Another method sends neither, whatever its hidden rows hold.
+    pick(&mut h, "ui.mesh_convert.method.reconstruct");
+    assert!(!row("Faces") && !row("ui.mesh_convert.crease_angle"));
+    assert_eq!(sent(&h).unwrap(), json!({"body":"Mesh","tolerance":"0.05 mm","method":"reconstruct"}));
+}
+
+/// OK on NURBS patches makes the body of them and says how many there are and how far they are
+/// from the mesh.
+#[test]
+fn convert_mesh_nurbs_patches_say_what_was_made() {
+    let mut h = mesh_conversion_harness();
+    h.app.apply_off_thread = Some(std::time::Duration::ZERO);
+    h.app.session.selection = vec![Sel::Body { name: "Mesh".into() }];
+    h.app.start("mesh.convert");
+    h.frames(1);
+    let Some(Kind::MeshConvert { method, .. }) = h.app.dialog.as_mut().map(|d| &mut d.kind) else { panic!("Convert Mesh") };
+    *method = 2;
+    h.step(&json!({"key":"Enter"})).unwrap();
+    until_conversion_applied(&mut h);
+    assert!(h.app.dialog.is_none(), "{:?}", h.app.dialog.as_ref().and_then(|d| d.error.clone()));
+    let state = h.app.session.model.state();
+    let body = &state.body("Mesh").unwrap().body;
+    assert!(!body.is_mesh(), "made of faces");
+    let said = h.app.status.as_ref().map(|(text, ..)| text.clone()).unwrap_or_default();
+    assert!(said.starts_with(&format!("Convert Mesh: {} patches, up to ", body.face_count())), "{said}");
 }
 
 /// Repeated OK on an unsupported open mesh keeps the dialog and the imported design.

@@ -5,7 +5,8 @@ use solidcore_ops::eval_curve::ExactCurve;
 use solidcore_ops::{curve, curve_fit, curve_knots, curve_match, fit_projection, pcurve, point_identity, rational_rim, spline, sweep};
 use solidcore_record::brep::{Curve, Curve2};
 use solidcore_record::curve_query::{
-    Crossing, CubicPiece, CurvePoint, CurveRayPoint, EllipseClosest, EllipseTarget, FitSplineBounds, PlanarBsplineClosest, PlaneSection,
+    Crossing, CubicPiece, CurvePoint, CurveRayPoint, EllipseClosest, EllipseTarget, FitSplineBounds, PlanarBsplineClosest, PlaneSection, RebuildAsk,
+    RebuildEnds, Rebuilt,
 };
 use solidcore_record::projection::PlanarSpline;
 use solidcore_record::{Plane, Seg2, Vec2};
@@ -243,6 +244,10 @@ impl Curves for Solidcore {
         end: Option<[f64; 3]>,
     ) -> Result<(Curve, f64), CurveRefused> {
         curve_fit::rebuild_within(curve, degree, tolerance, start, end).map_err(refused)
+    }
+
+    fn rebuild_curve(&self, curve: &Curve, interval: [f64; 2], ask: RebuildAsk, ends: RebuildEnds) -> Result<Rebuilt, CurveRefused> {
+        curve_fit::rebuild_curve(curve, interval, ask, ends).map_err(refused)
     }
 
     fn fit_splines(&self, p: &[Vec2], periodic: bool, limit: usize) -> Result<Vec<PlanarSpline>, CurveRefused> {

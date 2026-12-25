@@ -1,7 +1,8 @@
 //! Curve queries as data: where a curve is nearest a point or a ray ([`CurvePoint`],
 //! [`CurveRayPoint`]), where two curves cross ([`Crossing`]), where a curve meets a plane
 //! ([`PlaneSection`], [`PlanePart`]), what an imported cubic Bézier stands as ([`CubicStanding`],
-//! [`CubicPiece`]) and what a fit spline's bounds certify ([`FitSplineBounds`]). Plain data: the
+//! [`CubicPiece`]), what a fit spline's bounds certify ([`FitSplineBounds`]), and what a curve is
+//! rebuilt to and how near it came ([`RebuildAsk`], [`Rebuilt`]). Plain data: the
 //! queries themselves are the kernel's, through solidcore-ops' `curve` and `curve_fit`.
 use serde::{Deserialize, Serialize};
 
@@ -108,6 +109,86 @@ pub struct FitSplineBounds {
     /// How far, at most, the curve is from the polygon through its fit points, each span
     /// against its chord at the same share of the span.
     pub bulge: f64,
+}
+
+/// What a rebuilt curve is asked to be (solidcore-ops' `curve_fit::rebuild_curve`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum RebuildAsk {
+    /// A spline of `degree` with `points` control points, on even knots.
+    ByCount {
+        /// The degree.
+        degree: usize,
+        /// The control points; those a closed smooth result repeats counted once.
+        points: usize,
+    },
+    /// The spline of `degree` with the fewest control points found within `tolerance`, mm.
+    ByTolerance {
+        /// The degree.
+        degree: usize,
+        /// The most the result may be from the source at any parameter.
+        tolerance: f64,
+    },
+}
+
+/// What a rebuilt curve does at its ends (solidcore-ops' `curve_fit::rebuild_curve`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RebuildEnds {
+    /// It runs through the source's end points, along whatever direction fits best.
+    Free,
+    /// It runs through them along the source's own directions there ([`Rebuilt::held`]).
+    Kept,
+}
+
+/// How a curve closes, read from its geometry (solidcore-ops' `curve_fit::rebuild_curve`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Closing {
+    /// Its ends are two points.
+    Open,
+    /// It ends where it starts and turns a corner there.
+    Corner,
+    /// It ends where it starts, along the direction it started in.
+    Smooth,
+}
+
+/// A spline's degree and its control points, those a closed smooth one repeats counted once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplineSize {
+    /// The degree.
+    pub degree: usize,
+    /// The control points.
+    pub points: usize,
+}
+
+/// Where a rebuilt curve was found farthest from its source ([`Rebuilt`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Farthest {
+    /// The source's parameter.
+    pub parameter: f64,
+    /// The source's point there.
+    pub place: [f64; 3],
+    /// How far the rebuilt curve is from it at that parameter, mm: measured, not certified.
+    pub distance: f64,
+}
+
+/// A rebuilt curve and what it cost (solidcore-ops' `curve_fit::rebuild_curve`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rebuilt {
+    /// The spline, on `[0, 1]`.
+    pub curve: crate::brep::Curve,
+    /// The kernel's certified bound of how far it is from the source at every parameter, mm.
+    pub bound: f64,
+    /// Where it was found farthest. `bound` is within a thirty-second of the distance there and
+    /// the rounding counted.
+    pub farthest: Farthest,
+    /// How the source closes, and so how the result does.
+    pub closing: Closing,
+    /// Which of the two ends, the start's first, are held to the source's direction there.
+    pub held: [bool; 2],
+    /// The source's degree and control points; `None` for a circle or an ellipse, which has
+    /// none.
+    pub before: Option<SplineSize>,
+    /// The result's.
+    pub after: SplineSize,
 }
 
 /// Maximum number of active control points per planar B-spline span (`MAX_BEZIER_DEGREE + 1`).

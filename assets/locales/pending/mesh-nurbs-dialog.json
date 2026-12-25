@@ -1,0 +1,92 @@
+{
+  "en": {
+    "ui.mesh_convert.crease_angle": "Crease angle",
+    "ui.mesh_convert.crease_tip": "An edge of the mesh that turns by more than this stays a sharp edge between patches. 180 degrees keeps none sharp.",
+    "ui.mesh_convert.faces_range": "Enter a whole number of faces from {min} to {max}, or leave it empty.",
+    "ui.mesh_convert.faces_tip": "About how many patches to make, 6 to 6000. Left empty, as few as come within the tolerance.",
+    "ui.mesh_convert.method.nurbs": "NURBS patches",
+    "ui.mesh_convert.method_use_tip": "Standard: flat and cylindrical faces where they can be certified, else the mesh's facets. Reconstruct: for machined parts with flat, round and conical faces, each fitted within the tolerance. NURBS patches: for sculpted or scanned shapes, from any triangles; smooth patches follow the whole mesh, open or closed.",
+    "ui.mesh_convert.patches_made": "Convert Mesh: {patches} patches, up to {deviation} from the mesh",
+    "ui.mesh_convert.patches_past": "Convert Mesh: {patches} patches, up to {deviation} from the mesh, more than the tolerance. Ask for more faces, or set a larger tolerance."
+  },
+  "ar": {
+    "ui.mesh_convert.crease_angle": "زاوية الثنية",
+    "ui.mesh_convert.crease_tip": "حافة الشبكة التي تنعطف بأكثر من هذه الزاوية تبقى حافة حادة بين الرقع. عند 180 درجة لا تبقى أي حافة حادة.",
+    "ui.mesh_convert.faces_range": "أدخل عددًا صحيحًا من الأوجه من {min} إلى {max}، أو اتركه فارغًا.",
+    "ui.mesh_convert.faces_tip": "العدد التقريبي للرقع المطلوبة، من 6 إلى 6000. إذا تُرك فارغًا فأقل عدد يحقق التفاوت.",
+    "ui.mesh_convert.method.nurbs": "رقع NURBS",
+    "ui.mesh_convert.method_use_tip": "قياسي: أوجه مستوية وأسطوانية حيث يمكن التحقق منها، وإلا فأوجه الشبكة. إعادة البناء: للقطع المشغّلة آليًا ذات الأوجه المستوية والمستديرة والمخروطية، ويُلاءَم كل وجه ضمن التفاوت. رقع NURBS: للأشكال المنحوتة أو الممسوحة ضوئيًا، من أي مثلثات؛ رقع ناعمة تتبع الشبكة كلها، مفتوحة كانت أو مغلقة.",
+    "ui.mesh_convert.patches_made": "تحويل الشبكة: عدد الرقع {patches}، وأبعد مسافة عن الشبكة {deviation}",
+    "ui.mesh_convert.patches_past": "تحويل الشبكة: عدد الرقع {patches}، وأبعد مسافة عن الشبكة {deviation}، وهي أكبر من التفاوت. اطلب أوجهًا أكثر أو حدد تفاوتًا أكبر."
+  },
+  "de": {
+    "ui.mesh_convert.crease_angle": "Knickwinkel",
+    "ui.mesh_convert.crease_tip": "Eine Netzkante, die um mehr als diesen Winkel abknickt, bleibt eine scharfe Kante zwischen den Flächenstücken. Bei 180 Grad bleibt keine scharf.",
+    "ui.mesh_convert.faces_range": "Geben Sie eine ganze Zahl von {min} bis {max} Flächen ein, oder lassen Sie das Feld leer.",
+    "ui.mesh_convert.faces_tip": "Wie viele Flächenstücke etwa entstehen sollen, 6 bis 6000. Leer gelassen: so wenige, wie die Toleranz einhalten.",
+    "ui.mesh_convert.method.nurbs": "NURBS-Flächenstücke",
+    "ui.mesh_convert.method_use_tip": "Standard: ebene und zylindrische Flächen, wo sie sich nachweisen lassen, sonst die Facetten des Netzes. Rekonstruieren: für Maschinenteile mit ebenen, runden und konischen Flächen, jede innerhalb der Toleranz angepasst. NURBS-Flächenstücke: für modellierte oder gescannte Formen, aus beliebigen Dreiecken; glatte Flächenstücke folgen dem ganzen Netz, offen oder geschlossen.",
+    "ui.mesh_convert.patches_made": "Netz umwandeln: {patches} Flächenstücke, höchstens {deviation} vom Netz entfernt",
+    "ui.mesh_convert.patches_past": "Netz umwandeln: {patches} Flächenstücke, bis zu {deviation} vom Netz entfernt, mehr als die Toleranz. Verlangen Sie mehr Flächen oder eine größere Toleranz."
+  },
+  "fr": {
+    "ui.mesh_convert.crease_angle": "Angle de pli",
+    "ui.mesh_convert.crease_tip": "Une arête du maillage qui tourne de plus que cet angle reste une arête vive entre les surfaces. À 180 degrés, aucune ne reste vive.",
+    "ui.mesh_convert.faces_range": "Entrez un nombre entier de faces, de {min} à {max}, ou laissez le champ vide.",
+    "ui.mesh_convert.faces_tip": "Le nombre approximatif de surfaces à créer, de 6 à 6000. Laissé vide : le plus petit nombre qui respecte la tolérance.",
+    "ui.mesh_convert.method.nurbs": "Surfaces NURBS",
+    "ui.mesh_convert.method_use_tip": "Standard : des faces planes et cylindriques là où elles peuvent être certifiées, sinon les facettes du maillage. Reconstruire : pour les pièces usinées à faces planes, rondes et coniques, chacune ajustée dans la tolérance. Surfaces NURBS : pour les formes sculptées ou numérisées, à partir de triangles quelconques ; des surfaces lisses suivent tout le maillage, ouvert ou fermé.",
+    "ui.mesh_convert.patches_made": "Convertir le maillage : {patches} surfaces, à {deviation} au plus du maillage",
+    "ui.mesh_convert.patches_past": "Convertir le maillage : {patches} surfaces, jusqu’à {deviation} du maillage, plus que la tolérance. Demandez plus de faces ou une tolérance plus grande."
+  },
+  "he": {
+    "ui.mesh_convert.crease_angle": "זווית שבר",
+    "ui.mesh_convert.crease_tip": "קצה של הרשת שפונה ביותר מזווית זו נשאר קצה חד בין הטלאים. ב-180 מעלות אף קצה לא נשאר חד.",
+    "ui.mesh_convert.faces_range": "הזינו מספר שלם של פאות מ-{min} עד {max}, או השאירו ריק.",
+    "ui.mesh_convert.faces_tip": "כמה טלאים בערך ליצור, מ-6 עד 6000. אם נשאר ריק, המספר הקטן ביותר שעומד בסבולת.",
+    "ui.mesh_convert.method.nurbs": "טלאי NURBS",
+    "ui.mesh_convert.method_use_tip": "רגיל: פאות שטוחות וגליליות במקום שבו ניתן לאשר אותן, ואחרת הפאות של הרשת. שחזור: לחלקים מעובדים עם פאות שטוחות, עגולות וחרוטיות, שכל אחת מהן מותאמת בתוך הסבולת. טלאי NURBS: לצורות מפוסלות או סרוקות, מכל משולשים שהם; טלאים חלקים עוקבים אחר כל הרשת, פתוחה או סגורה.",
+    "ui.mesh_convert.patches_made": "המרת רשת משולשים: {patches} טלאים, עד {deviation} מהרשת",
+    "ui.mesh_convert.patches_past": "המרת רשת משולשים: {patches} טלאים, עד {deviation} מהרשת, יותר מהסבולת. בקשו יותר פאות או קבעו סבולת גדולה יותר."
+  },
+  "ja": {
+    "ui.mesh_convert.crease_angle": "折れの角度",
+    "ui.mesh_convert.crease_tip": "メッシュのエッジのうち、この角度より大きく折れるものは、パッチの間の鋭いエッジとして残ります。180 度ではどれも鋭く残りません。",
+    "ui.mesh_convert.faces_range": "面の数は {min} から {max} までの整数で入力するか、空のままにしてください。",
+    "ui.mesh_convert.faces_tip": "作成するパッチのおおよその数（6～6000）。空のままにすると、公差に収まる最も少ない数になります。",
+    "ui.mesh_convert.method.nurbs": "NURBS パッチ",
+    "ui.mesh_convert.method_use_tip": "標準: 確認できる箇所は平面と円柱面、それ以外はメッシュのファセット。再構築: 平面、丸い面、円錐面を持つ機械加工部品向けで、各面を公差内で当てはめます。NURBS パッチ: 造形した形やスキャンした形向けで、どのような三角形からでも作れます。なめらかなパッチが、開いた、または閉じたメッシュ全体に沿います。",
+    "ui.mesh_convert.patches_made": "メッシュを変換: パッチ数 {patches}、メッシュからの距離は最大 {deviation}",
+    "ui.mesh_convert.patches_past": "メッシュを変換: パッチ数 {patches}、メッシュからの距離は最大 {deviation} で、公差を超えています。面の数を増やすか、公差を大きくしてください。"
+  },
+  "ko": {
+    "ui.mesh_convert.crease_angle": "꺾임 각도",
+    "ui.mesh_convert.crease_tip": "이 각도보다 크게 꺾이는 메시 모서리는 패치 사이의 날카로운 모서리로 남습니다. 180도에서는 어느 것도 날카롭게 남지 않습니다.",
+    "ui.mesh_convert.faces_range": "면 수를 {min}부터 {max}까지의 정수로 입력하거나 비워 두세요.",
+    "ui.mesh_convert.faces_tip": "만들 패치의 대략적인 수(6~6000). 비워 두면 공차 안에 드는 가장 적은 수가 됩니다.",
+    "ui.mesh_convert.method.nurbs": "NURBS 패치",
+    "ui.mesh_convert.method_use_tip": "표준: 확인할 수 있는 곳은 평면과 원통면, 그 외는 메시의 패싯. 재구성: 평평한 면, 둥근 면, 원뿔면이 있는 기계 가공 부품용이며 각 면을 공차 안에서 맞춥니다. NURBS 패치: 조형하거나 스캔한 모양용이며 어떤 삼각형에서든 만듭니다. 매끄러운 패치가 열리거나 닫힌 메시 전체를 따릅니다.",
+    "ui.mesh_convert.patches_made": "메시 변환: 패치 {patches}개, 메시에서 최대 {deviation}",
+    "ui.mesh_convert.patches_past": "메시 변환: 패치 {patches}개, 메시에서 최대 {deviation}로 공차보다 큽니다. 면 수를 늘리거나 공차를 크게 하세요."
+  },
+  "vi": {
+    "ui.mesh_convert.crease_angle": "Góc nếp gấp",
+    "ui.mesh_convert.crease_tip": "Cạnh của lưới gập quá góc này vẫn là cạnh sắc giữa các mảnh. Ở 180 độ, không cạnh nào còn sắc.",
+    "ui.mesh_convert.faces_range": "Nhập số mặt là số nguyên từ {min} đến {max}, hoặc để trống.",
+    "ui.mesh_convert.faces_tip": "Số mảnh cần tạo, ước chừng, từ 6 đến 6000. Để trống: ít nhất có thể mà vẫn trong dung sai.",
+    "ui.mesh_convert.method.nurbs": "Mảnh NURBS",
+    "ui.mesh_convert.method_use_tip": "Tiêu chuẩn: mặt phẳng và mặt trụ ở nơi có thể xác nhận, còn lại là các mặt tam giác của lưới. Tái dựng: cho chi tiết gia công có mặt phẳng, mặt tròn và mặt nón, mỗi mặt được khớp trong dung sai. Mảnh NURBS: cho hình dạng điêu khắc hoặc quét, từ mọi loại tam giác; các mảnh mượt bám theo toàn bộ lưới, hở hoặc kín.",
+    "ui.mesh_convert.patches_made": "Chuyển đổi lưới: {patches} mảnh, cách lưới nhiều nhất {deviation}",
+    "ui.mesh_convert.patches_past": "Chuyển đổi lưới: {patches} mảnh, cách lưới đến {deviation}, lớn hơn dung sai. Hãy yêu cầu nhiều mặt hơn hoặc đặt dung sai lớn hơn."
+  },
+  "zh": {
+    "ui.mesh_convert.crease_angle": "折痕角度",
+    "ui.mesh_convert.crease_tip": "网格中转折超过此角度的边在曲面片之间保持为锐边。设为 180 度时没有边保持锐利。",
+    "ui.mesh_convert.faces_range": "请输入 {min} 到 {max} 之间的整数面数，或留空。",
+    "ui.mesh_convert.faces_tip": "大约生成多少个曲面片，6 到 6000。留空时，取满足公差的最少数量。",
+    "ui.mesh_convert.method.nurbs": "NURBS 曲面片",
+    "ui.mesh_convert.method_use_tip": "标准：可确认处为平面和圆柱面，其余为网格的面片。重建：适用于带平面、圆形面和圆锥面的机加工零件，每个面在公差内拟合。NURBS 曲面片：适用于雕塑或扫描得到的形状，任何三角形均可；光滑的曲面片贴合整个网格，开放或封闭皆可。",
+    "ui.mesh_convert.patches_made": "转换网格：{patches} 个曲面片，与网格的距离最大为 {deviation}",
+    "ui.mesh_convert.patches_past": "转换网格：{patches} 个曲面片，与网格的距离最大为 {deviation}，超出公差。请增加面数或设置更大的公差。"
+  }
+}

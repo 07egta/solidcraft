@@ -2,17 +2,20 @@
 //! one.
 
 use serde_json::{Value, json};
-use solidcraft_doc::expr::Kind;
-use solidcraft_doc::{FeatureKind, MeshConvertMethod};
+use solidcraft_doc::expr::{Expr, Kind};
+use solidcraft_doc::mesh_patches::{MAX_CAGE_FACES, MIN_CAGE_FACES};
+use solidcraft_doc::{FeatureKind, MeshConvertMethod, WorkReport};
 use solidcraft_geom::PlaneGeom;
 
 use super::{
     CommandSpec,
-    features::{add_feature, check_expr},
+    features::{add_feature, check_expr, optional_expr},
     not_in_sketch,
 };
-use crate::schema::features::FeatureResult;
-use crate::schema::mesh::{MeshConvertParams, MeshReduceParams, MeshReduceResult, MeshSectionStackParams, MeshSectionStackResult, SkippedSection};
+use crate::schema::mesh::{
+    MeshConvertParams, MeshConvertResult, MeshPatchesResult, MeshReduceParams, MeshReduceResult, MeshSectionStackParams, MeshSectionStackResult,
+    SkippedSection,
+};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{
     EngineError, Result, Sel, Session,
@@ -27,8 +30,8 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("mesh.convert", "Convert Mesh", crate::checked!("mesh.convert", convert)).begins_edit()
         .icon("import")
         .contract(&MESH_CONVERT_CONTRACT)
-        .output(output_schema_for::<FeatureResult>)
-        .params("body?: mesh body name (default: the selected mesh body); tolerance?: length expression (default 0.05 mm); method?: standard (default) or reconstruct (the mesh painted into faces, each fitted a plane, cylinder, cone, sphere or torus; others stay facets); repair?: bool (default false: repair the mesh first without moving it, filling holes over their own corners, putting doubled, flipped and stray facets right and leaving edges of more than two triangles with two; refused, naming the edges left, when it cannot close the mesh, before either method): rebuild a closed mesh as an editable solid — supported straight-extrusion parts and planar shoulders as planar and cylindrical faces, other closed meshes as the faceted solid their triangles describe — with a parametric timeline feature in the mesh body's owning component (the active component must be that component or an ancestor; otherwise activate the named component first); the active component is unchanged; for meshes over the conversion triangle limit, run Reduce Mesh (mesh.reduce) on the source and convert the reduced copy; name?"),
+        .output(output_schema_for::<MeshConvertResult>)
+        .params("body?: mesh body name (default: the selected mesh body); tolerance?: length expression (default 0.05 mm); method?: standard (default), reconstruct (the mesh painted into faces, each fitted a plane, cylinder, cone, sphere or torus; others stay facets) or nurbs (the whole mesh, closed or open, covered with smooth NURBS patches: for scans and sculpted shapes); faces?: with nurbs, about how many patches, 6…6000 (default: as few as come within the tolerance); crease_angle?: with nurbs, an angle expression 0…180° (default 30 deg): an edge whose two triangles turn by more stays sharp, 180 keeps none; repair?: bool (default false: repair the mesh first without moving it, filling holes over their own corners, putting doubled, flipped and stray facets right and leaving edges of more than two triangles with two; refused, naming the edges left, when it cannot close the mesh, before any method; nurbs takes a mesh left open): rebuild a closed mesh as an editable solid — supported straight-extrusion parts and planar shoulders as planar and cylindrical faces, other closed meshes as the faceted solid their triangles describe, and with nurbs any mesh as patches, an open one as a surface body — with a parametric timeline feature in the mesh body's owning component (the active component must be that component or an ancestor; otherwise activate the named component first); the active component is unchanged; for meshes over the conversion triangle limit, run Reduce Mesh (mesh.reduce) on the source and convert the reduced copy; name? → the feature's reply, and with nurbs `nurbs`: patches, cage_faces, mesh_to_surface, surface_to_mesh, patch_fit, deviation (mm, measured at samples) and within_tolerance; the body is made also when it is not within the tolerance, and `warning` then says what to change"),
     CommandSpec::new("mesh.reduce", "Reduce Mesh", crate::checked!("mesh.reduce", reduce))
         .icon("mesh_reduce")
         .contract(&MESH_REDUCE_CONTRACT)
@@ -429,9 +432,9 @@ fn target(s: &Session, p: &Value, cmd: &str) -> Result<String> {
     }
 }
 
-/// Create the conversion feature in its owning component and restore the original authoring context.
-fn convert(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "mesh.convert";
+/// The mesh body a command works on, by the name its component has for it, and that component,
+/// which is the active one or inside it.
+pub(super) fn source_mesh(s: &Session, p: &Value, cmd: &str) -> Result<(String, u64)> {
     let state = s.model.state();
     let given = target(s, p, cmd)?;
     // The selection and the Browser name a body of a further placement as the world shows it
@@ -447,20 +450,65 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         let name = s.doc.components.iter().find(|c| c.id == owner).map(|c| c.name.as_str()).unwrap_or(s.doc.name.as_str());
         return Err(bad(cmd, format!("activate component '{name}' first")));
     }
+    Ok((body, owner))
+}
+
+/// Create the conversion feature in its owning component and restore the original authoring context.
+fn convert(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "mesh.convert";
+    let (body, owner) = source_mesh(s, p, cmd)?;
     let tolerance = expr(p, "tolerance").unwrap_or_else(|| "0.05 mm".into());
     check_expr(s, &tolerance, Kind::Length, cmd, "tolerance")?;
     let method = match p.get("method") {
         None | Some(Value::Null) => MeshConvertMethod::Standard,
-        Some(v) => serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`method` must be standard or reconstruct"))?,
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`method` must be standard, reconstruct or nurbs"))?,
     };
+    let (faces, crease_angle) = cage_options(s, p, cmd)?;
+    // Refused with another method, since they would change nothing.
+    let given = [("faces", faces.is_some()), ("crease_angle", crease_angle.is_some())].into_iter().find(|(_, given)| *given);
+    if let Some((name, _)) = given.filter(|_| method != MeshConvertMethod::Nurbs) {
+        return Err(bad(cmd, format!("`{name}` is only for the nurbs method")));
+    }
     // Conversion edits the component definition, independent of its occurrence placement.
     let active_component = std::mem::replace(&mut s.active_component, owner);
     let active_occurrence_path = s.active_occurrence_path.take();
     let repair = bool_(p, "repair").unwrap_or(false);
-    let result = add_feature(s, p, FeatureKind::MeshConvert { body: body.into(), tolerance, method, repair });
+    let result = add_feature(s, p, FeatureKind::MeshConvert { body: body.into(), tolerance, method, repair, faces, crease_angle });
     s.active_component = active_component;
     s.active_occurrence_path = active_occurrence_path;
-    result
+    let mut result = result?;
+    let made = result.get("feature").and_then(Value::as_u64).and_then(|id| s.model.result(id)).and_then(|r| r.work.as_deref());
+    if let Some(WorkReport::MeshPatches(made)) = made {
+        let reply = MeshPatchesResult {
+            patches: made.patches,
+            cage_faces: made.cage_faces,
+            mesh_to_surface: made.mesh_to_surface,
+            surface_to_mesh: made.surface_to_mesh,
+            patch_fit: made.patch_fit,
+            deviation: made.deviation(),
+            within_tolerance: made.within_tolerance(),
+        };
+        result["nurbs"] = serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))?;
+    }
+    Ok(result)
+}
+
+/// The options of a control cage made from a mesh: `faces`, about how many, and `crease_angle`.
+pub(super) fn cage_options(s: &Session, p: &Value, cmd: &str) -> Result<(Option<usize>, Option<Expr>)> {
+    let faces = match p.get("faces") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| (MIN_CAGE_FACES..=MAX_CAGE_FACES).contains(n))
+                .ok_or_else(|| bad(cmd, format!("`faces` must be a whole number from {MIN_CAGE_FACES} to {MAX_CAGE_FACES}")))?,
+        ),
+    };
+    let crease_angle = optional_expr(p, "crease_angle", cmd)?;
+    if let Some(angle) = &crease_angle {
+        check_expr(s, angle, Kind::Angle, cmd, "crease_angle")?;
+    }
+    Ok((faces, crease_angle))
 }
 
 fn reduce(s: &mut Session, p: &Value) -> Result<Value> {

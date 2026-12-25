@@ -118,11 +118,7 @@ pub fn from_parameters(k: &Kernel, record: &Record, interval: [f64; 2]) -> Resul
         Record::Circle { frame, radius } => conic(k, frame, *radius, *radius, interval, true),
         Record::Ellipse { frame, radii } => conic(k, frame, radii[0], radii[1], interval, false),
         Record::Polyline { points } => {
-            // segment i spans [i, i + 1]: a degree-1 B-spline with those knots
-            let n = points.len();
-            let mut knots = vec![0.0];
-            knots.extend((0..n).map(|i| i as f64));
-            knots.push(n.saturating_sub(1) as f64);
+            let knots = polyline_knots(points.len());
             let rows: Vec<[f64; 4]> = points.iter().map(|p| [p[0], p[1], p[2], 1.0]).collect();
             Ok(EdgeCurve {
                 curve: Curve::from(spline(&knots, &rows, 3, false, OP)?),
@@ -145,6 +141,15 @@ pub fn from_parameters(k: &Kernel, record: &Record, interval: [f64; 2]) -> Resul
             reason: "a traced intersection curve has no constructor from its numbers yet",
         }),
     }
+}
+
+/// The knots of a polyline of `n` points as a B-spline of degree 1, segment `i` on `[i, i + 1]`:
+/// the record's parameter.
+pub(crate) fn polyline_knots(n: usize) -> Vec<f64> {
+    let mut knots = vec![0.0];
+    knots.extend((0..n).map(|i| i as f64));
+    knots.push(n.saturating_sub(1) as f64);
+    knots
 }
 
 /// The record's parameter of the kernel's parameter `t` on the curve [`from_parameters`] makes

@@ -12,6 +12,10 @@
 //! ([`crate::nurbs::srf_deviation::certified_distance`]), which the fit's domain allows directly,
 //! since the fit is on the surface's own domain, its ends the very same numbers.
 //!
+//! The surface refitted may be rational: its samples are its points, and the refit is polynomial
+//! all the same (its distance is then certified by
+//! [`crate::nurbs::srf_rational_deviation::certified_rational_distance_in`]).
+//!
 //! A side the surface closes to one point (a pole: its boundary row one point) is that point in
 //! the refit too, exactly.
 //!
@@ -30,10 +34,11 @@ use crate::math::{Vec3, EFF_ZERO_PARAM};
 use crate::nurbs::crv_basic::Boundary;
 use crate::nurbs::crv_fit::p1::approx_knots;
 use crate::nurbs::knots::{clamped_uniform, KnotVector, Side, MAX_DEGREE};
-use crate::nurbs::math::CPoint;
+use crate::nurbs::math::{gamma, CPoint, NOW};
 use crate::nurbs::nurbs_crv::is_clamped as clamped;
 use crate::nurbs::srf_basic::{clamped_collapsed_side_cpoint, CollapseBound, Direction, Surface};
-use crate::nurbs::srf_deviation::patch_points;
+use crate::nurbs::srf_deviation::{certified_distance_in, patch_points};
+use crate::nurbs::srf_rational_deviation::{certified_rational_distance_in, rational_patch_points};
 use crate::nurbs::srf_tool::p1::insert_knots;
 use crate::nurbs::srf_tool::p2::elevate_degree;
 
@@ -147,6 +152,14 @@ fn ends(knots: &[f64]) -> Result<[f64; 2]> {
     }
 }
 
+/// `s`'s whole domain, `[[u0, u1], [v0, v1]]`: the box [`refit`] refits over.
+///
+/// # Errors
+/// `InvalidInput` for an empty knot vector.
+pub fn whole_box(s: &Surface) -> Result<[[f64; 2]; 2]> {
+    Ok([ends(s.u_knots())?, ends(s.v_knots())?])
+}
+
 /// The knots a refit of `s` to `degree` with `spans` spans is made on ([`refit`]): each way,
 /// spans of one length over `s`'s own domain ([`uniform_on`]). `None` where [`refit_count`]
 /// refuses either way.
@@ -158,33 +171,67 @@ pub fn refit_knots(
     degree: [usize; 2],
     spans: [usize; 2],
 ) -> Result<Option<[Vec<f64>; 2]>> {
+    refit_knots_on(s, whole_box(s)?, degree, spans)
+}
+
+/// [`refit_knots`] over the box `on` of `s`'s domain ([`refit_on`]).
+///
+/// # Errors
+/// Those of [`refit_knots`]; `InvalidInput` for a box not inside `s`'s domain.
+pub fn refit_knots_on(
+    s: &Surface,
+    on: [[f64; 2]; 2],
+    degree: [usize; 2],
+    spans: [usize; 2],
+) -> Result<Option<[Vec<f64>; 2]>> {
     if !(clamped(s.u_knots(), s.p()) && clamped(s.v_knots(), s.q())) {
         return Err(SolidError::invalid_input(OP, "knots not clamped"));
+    }
+    let inside = |[a, b]: [f64; 2], [lo, hi]: [f64; 2]| lo <= a && b <= hi;
+    let ([on_u, on_v], [own_u, own_v]) = (on, whole_box(s)?);
+    if !(inside(on_u, own_u) && inside(on_v, own_v)) {
+        return Err(SolidError::invalid_input(
+            OP,
+            "a box not inside the surface's domain",
+        ));
     }
     let [du, dv] = degree;
     let [su, sv] = spans;
     let (Some(nu), Some(nv)) = (refit_count(du, su), refit_count(dv, sv)) else {
         return Ok(None);
     };
-    Ok(Some([
-        uniform_on(nu, du, ends(s.u_knots())?)?,
-        uniform_on(nv, dv, ends(s.v_knots())?)?,
-    ]))
+    Ok(Some([uniform_on(nu, du, on_u)?, uniform_on(nv, dv, on_v)?]))
+}
+
+/// The certified bound of how far `fit`, a polynomial surface on `s`'s domain or a box of it, is
+/// from `s` at the same parameters: for a polynomial `s` on the same domain
+/// [`certified_distance_in`], else [`certified_rational_distance_in`].
+///
+/// # Errors
+/// Those of the two.
+pub fn refit_distance(k: &Kernel, s: &Surface, fit: &Surface) -> Result<f64> {
+    if s.is_rational() || whole_box(s)? != whole_box(fit)? {
+        certified_rational_distance_in(k, s, fit)
+    } else {
+        certified_distance_in(k, s, fit)
+    }
 }
 
 /// The control points of the Bézier patches the certified bound of `s` against a surface of
-/// `degree` on `knots` (u, v; on `s`'s domain) cuts each surface into ([`patch_points`]), from
-/// the knots alone. A caller sizes a certificate by it before any fit, on the knots the fit will
-/// have; `None` past `usize`.
+/// `degree` on `knots` (u, v; on `s`'s domain or a box of it) cuts each surface into
+/// ([`patch_points`]), or, where the bound is the rational one ([`refit_distance`]), makes of the
+/// two ([`rational_patch_points`]), from the knots alone. A caller sizes a certificate by it
+/// before any fit, on the knots the fit will have; `None` past `usize`.
 #[must_use]
 pub fn certificate_points(s: &Surface, degree: [usize; 2], knots: [&[f64]; 2]) -> Option<usize> {
     let [du, dv] = degree;
     let [uk, vk] = knots;
-    patch_points(
-        [s.u_knots(), uk],
-        [s.v_knots(), vk],
-        (s.p().max(du), s.q().max(dv)),
-    )
+    let (u, v) = ([s.u_knots(), uk], [s.v_knots(), vk]);
+    let ends = |k: &[f64]| (k.first().copied(), k.last().copied());
+    if s.is_rational() || ends(s.u_knots()) != ends(uk) || ends(s.v_knots()) != ends(vk) {
+        return rational_patch_points(u, v, s.degrees(), (du, dv));
+    }
+    patch_points(u, v, (s.p().max(du), s.q().max(dv)))
 }
 
 /// The control points of the Bézier patches the certified bound of `s` against its refit to
@@ -206,11 +253,12 @@ pub fn refit_certificate(
 /// `s` refitted to `degree` (u, v) with `spans` (u, v) spans of one length each way over its own
 /// domain ([`uniform_on`]): the least-squares fit through its boundary rows of its samples at
 /// even steps of each parameter, four per control point each way and one more (module docs).
-/// The result is on the very same domain as `s`, its knots' ends the same numbers. The work
-/// polls `k`'s cancel token at each column and row it fits.
+/// The result is on the very same domain as `s`, its knots' ends the same numbers, and is
+/// polynomial whether `s` is or not. The work polls `k`'s cancel token at each column and row it
+/// fits.
 ///
 /// # Errors
-/// `InvalidInput` for a rational surface, knots not clamped, a degree or span count
+/// `InvalidInput` for knots not clamped, a degree or span count
 /// [`refit_count`] refuses, more samples than `max_samples` (rows times columns); `Cancelled`
 /// when `k` is cancelled; those of the evaluation and the fits.
 pub fn refit(
@@ -220,9 +268,24 @@ pub fn refit(
     spans: [usize; 2],
     max_samples: usize,
 ) -> Result<Surface> {
-    if s.is_rational() {
-        return Err(SolidError::invalid_input(OP, "a rational surface"));
-    }
+    refit_on(k, s, whole_box(s)?, degree, spans, max_samples)
+}
+
+/// [`refit`] over the box `on` (`[[u0, u1], [v0, v1]]`) of `s`'s domain: the same fit of the
+/// surface's samples over that box, the result on it, its knots' ends the box's numbers. A side of
+/// the box that is not a side of the surface's domain is a curve of the surface like any other,
+/// never a pole.
+///
+/// # Errors
+/// Those of [`refit`]; `InvalidInput` for a box not inside `s`'s domain.
+pub fn refit_on(
+    k: &Kernel,
+    s: &Surface,
+    on: [[f64; 2]; 2],
+    degree: [usize; 2],
+    spans: [usize; 2],
+    max_samples: usize,
+) -> Result<Surface> {
     if !(clamped(s.u_knots(), s.p()) && clamped(s.v_knots(), s.q())) {
         return Err(SolidError::invalid_input(OP, "knots not clamped"));
     }
@@ -240,7 +303,9 @@ pub fn refit(
     if mu.checked_mul(mv).is_none_or(|n| n > max_samples) {
         return Err(SolidError::invalid_input(OP, "too many samples"));
     }
-    let (u_domain, v_domain) = (ends(s.u_knots())?, ends(s.v_knots())?);
+    let [uk, vk] = refit_knots_on(s, on, degree, spans)?
+        .ok_or_else(|| SolidError::invalid_input(OP, "a degree or span count out of range"))?;
+    let [u_domain, v_domain] = on;
     // even steps: the distinct knots of a polyline of that many points
     let steps = |count: usize, domain: [f64; 2]| -> Result<Vec<f64>> {
         let knots = uniform_on(count, 1, domain)?;
@@ -250,8 +315,6 @@ pub fn refit(
             .ok_or_else(|| SolidError::invalid_input(OP, "a sample count past its knots"))
     };
     let (pu, pv) = (steps(mu, u_domain)?, steps(mv, v_domain)?);
-    let [uk, vk] = refit_knots(s, degree, spans)?
-        .ok_or_else(|| SolidError::invalid_input(OP, "a degree or span count out of range"))?;
     // the samples, row a at u = pu[a], column b at v = pv[b]
     let mut grid: Vec<Vec<Vec3>> = Vec::new();
     for &a in &pu {
@@ -282,17 +345,19 @@ pub fn refit(
         net.push(fit.cpts().to_vec());
     }
     let mut out = Surface::new(net, du, dv, uk, vk)?;
-    // a side the surface closes to one point (a pole: its boundary row the very same numbers)
-    // stays one point: the fit of its constant samples is that point only to rounding
+    // a side the surface closes to one point (a pole) stays one point: the fit of its constant
+    // samples is that point only to rounding
     let [u_min, v_min, u_max, v_max] = exact_poles(s);
+    let [[own_u0, own_u1], [own_v0, own_v1]] = whole_box(s)?;
+    let ([u0, u1], [v0, v1]) = (u_domain, v_domain);
     let (n, m) = (out.n(), out.m());
-    for (pole, at_u, index) in [
-        (u_min, true, 0),
-        (u_max, true, n),
-        (v_min, false, 0),
-        (v_max, false, m),
+    for (pole, own_side, at_u, index) in [
+        (u_min, u0 == own_u0, true, 0),
+        (u_max, u1 == own_u1, true, n),
+        (v_min, v0 == own_v0, false, 0),
+        (v_max, v1 == own_v1, false, m),
     ] {
-        let Some(p) = pole else {
+        let Some(p) = pole.filter(|_| own_side) else {
             continue;
         };
         let along = if at_u { m } else { n };
@@ -309,26 +374,32 @@ pub fn refit(
 /// The point each clamped side of `s` closes to, in `[UMin, VMin, UMax, VMax]` order: where
 /// every control point of the side's boundary row is the very same numbers
 /// ([`CollapseBound::ExactReal`]). Not within a tolerance: a distance's square underflows to 0
-/// for rows apart by less than about 1e-154, which are no pole.
-fn exact_poles(s: &Surface) -> [Option<Vec3>; 4] {
+/// for rows apart by less than about 1e-154, which are no pole. A rational surface holds a pole
+/// as that point times each weight, each product rounded, so its row is one point where the
+/// quotients are one within the rounding of forming them: eight units in the last place of the
+/// net's largest coordinate, which a sphere's own rows of latitude stay far above.
+pub(crate) fn exact_poles(s: &Surface) -> [Option<Vec3>; 4] {
     let (n, m) = (s.n(), s.m());
     let rational = s.is_rational();
+    let bound = if rational {
+        let size = s.rows().flatten().fold(0.0_f64, |size, c| {
+            size.max(c.x.abs().max(c.y.abs()).max(c.z.abs()) / c.w)
+        });
+        CollapseBound::Tolerance(8.0 * f64::EPSILON * size)
+    } else {
+        CollapseBound::ExactReal
+    };
     let side = |knots: &[f64],
                 degree: usize,
                 at_max: bool,
                 count: usize,
                 at: &dyn Fn(usize) -> Option<CPoint>| {
-        clamped_collapsed_side_cpoint(
-            knots,
-            degree,
-            at_max,
-            None,
-            count,
-            at,
-            rational,
-            CollapseBound::ExactReal,
+        clamped_collapsed_side_cpoint(knots, degree, at_max, None, count, at, rational, bound).map(
+            |c| {
+                let w = if c.w == NOW { 1.0 } else { c.w };
+                Vec3::new(c.x / w, c.y / w, c.z / w)
+            },
         )
-        .map(|c| Vec3::new(c.x, c.y, c.z))
     };
     let (rows, columns) = (m.saturating_add(1), n.saturating_add(1));
     [
@@ -343,6 +414,65 @@ fn exact_poles(s: &Surface) -> [Option<Vec3>; 4] {
             s.cpt(i, m).ok()
         }),
     ]
+}
+
+/// The plane `o + u a + v b` over the box `on` as a B-spline surface in the same parameters, the
+/// bilinear patch through its points at the box's corners, and a bound of how far the patch is
+/// from the plane at any `(u, v)` of the box. Each of the axes `[a, b]` is given by two points,
+/// its vector from the first to the second (from the origin of space for a vector itself).
+///
+/// A plane is an affine map of its parameters, which the bilinear patch through its corners is
+/// exactly; only the corners round. Each coordinate of one is `o + u a + v b`, `a = q - p` rounded
+/// first: at most five roundings on any term, so it is off by at most `γ_5` of
+/// `|o| + |u| (|q| + |p|) + ...`; the bound is the sum of the three coordinates' (a length is at
+/// most that), taken with `γ_16` for the rounding of forming it, and a point of the patch, a
+/// convex combination of the corners, is off by no more (docs/definitions-and-certificates.md
+/// §4.4).
+///
+/// # Errors
+/// `InvalidInput` for a box not finite or not rising, or a point past the floating range; those
+/// of the surface's construction.
+pub fn plane_patch(o: Vec3, axes: [[Vec3; 2]; 2], on: [[f64; 2]; 2]) -> Result<(Surface, f64)> {
+    let [[u0, u1], [v0, v1]] = on;
+    if !(u0 < u1 && v0 < v1 && [u0, u1, v0, v1].iter().all(|x| x.is_finite())) {
+        return Err(SolidError::invalid_input(
+            OP,
+            "a box not finite or not rising",
+        ));
+    }
+    let [[p, q], [r, s]] = axes;
+    let (a, b) = (q - p, s - r);
+    let along = |o: f64, a: f64, b: f64, u: f64, v: f64| o + u * a + v * b;
+    let corner = |u: f64, v: f64| {
+        CPoint::new(
+            along(o.x, a.x, b.x, u, v),
+            along(o.y, a.y, b.y, u, v),
+            along(o.z, a.z, b.z, u, v),
+            NOW,
+        )
+    };
+    let net = vec![
+        vec![corner(u0, v0), corner(u0, v1)],
+        vec![corner(u1, v0), corner(u1, v1)],
+    ];
+    let (u, v) = (u0.abs().max(u1.abs()), v0.abs().max(v1.abs()));
+    let size: f64 = [
+        (o.x, [p.x, q.x], [r.x, s.x]),
+        (o.y, [p.y, q.y], [r.y, s.y]),
+        (o.z, [p.z, q.z], [r.z, s.z]),
+    ]
+    .iter()
+    .map(|&(o, [p, q], [r, s])| along(o.abs(), p.abs() + q.abs(), r.abs() + s.abs(), u, v))
+    .sum();
+    let bound = gamma(16) * size;
+    if !bound.is_finite() {
+        return Err(SolidError::invalid_input(
+            OP,
+            "a plane past the floating range",
+        ));
+    }
+    let patch = Surface::new(net, 1, 1, vec![u0, u0, u1, u1], vec![v0, v0, v1, v1])?;
+    Ok((patch, bound))
 }
 
 /// The direction a boundary row along `side` runs in: the u = const sides run along v.
@@ -400,20 +530,17 @@ pub struct HeldRow {
 /// which are `knots` with those values in place of the ones they matched. A caller installs the
 /// row on those knots, never on `knots`. `None` when the space does not hold the row: a degree
 /// of `s` above `degree`, a knot of `s` that `knots` lacks, or one more often in `s` once raised
-/// than in `knots`.
+/// than in `knots`, or a rational row: only one whose weights are all exactly 1 (a cylinder's
+/// straight side) is a polynomial curve, its points as they are.
 ///
 /// # Errors
-/// `InvalidInput` for a rational surface or knots not clamped; those of the elevation and the
-/// refinement.
+/// `InvalidInput` for knots not clamped; those of the elevation and the refinement.
 pub fn held_row(
     s: &Surface,
     side: Boundary,
     degree: usize,
     knots: &[f64],
 ) -> Result<Option<HeldRow>> {
-    if s.is_rational() {
-        return Err(SolidError::invalid_input(OP, "a rational surface"));
-    }
     let dir = along(side);
     let own_degree = match dir {
         Direction::V => s.q(),
@@ -489,7 +616,9 @@ pub fn held_row(
         insert.extend(std::iter::repeat_n(value, wanted.saturating_sub(have)));
     }
     // the space holds the row: raise and refine the row alone
-    let strip = boundary_strip(s, side)?;
+    let Some(strip) = polynomial(boundary_strip(s, side)?)? else {
+        return Ok(None);
+    };
     let raised = if raise > 0 {
         elevate_degree(&strip, raise, dir)?
     } else {
@@ -621,6 +750,33 @@ fn boundary_strip(s: &Surface, side: Boundary) -> Result<Surface> {
     }
 }
 
+/// `s` without its weights, where every one is exactly 1 or it has none; `None` for any other
+/// rational surface.
+fn polynomial(s: Surface) -> Result<Option<Surface>> {
+    if !s.is_rational() {
+        return Ok(Some(s));
+    }
+    if !s.rows().flatten().all(|c| c.w == 1.0) {
+        return Ok(None);
+    }
+    let net = s
+        .rows()
+        .map(|row| {
+            row.iter()
+                .map(|c| CPoint::new(c.x, c.y, c.z, NOW))
+                .collect()
+        })
+        .collect();
+    Surface::new(
+        net,
+        s.p(),
+        s.q(),
+        s.u_knots().to_vec(),
+        s.v_knots().to_vec(),
+    )
+    .map(Some)
+}
+
 /// `knots`, a knot vector, carried affinely onto the domain of `onto` (its first knot to its
 /// last), the other way round for `reversed`: each knot at the same place along the domain,
 /// measured from its end for `reversed`, the result rising. A row on `knots` and the same row
@@ -709,7 +865,6 @@ pub fn knots_match(a: &[f64], b: &[f64], reversed: bool) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nurbs::math::NOW;
     use crate::nurbs::srf_deviation::certified_distance;
 
     /// A bicubic Bézier patch on `[0, 2] x [1, 4]`, bent both ways.
@@ -1200,5 +1355,38 @@ mod tests {
         assert!(held_row(&with_knot, Boundary::Right, 3, &three)
             .unwrap()
             .is_none());
+    }
+
+    /// The plane `(1, 2, 3) + u (2, 0, 0) + v (0, 3, 4)` over `[-1, 2] x [0, 1]`, its axes as
+    /// vectors and as differences of points: its corners by hand, its bound a few units in the
+    /// last place of its size.
+    #[test]
+    fn a_plane_s_patch_is_bilinear_through_its_corners() {
+        let on = [[-1.0, 2.0], [0.0, 1.0]];
+        let zero = Vec3::new(0.0, 0.0, 0.0);
+        let o = Vec3::new(1.0, 2.0, 3.0);
+        let vectors = [
+            [zero, Vec3::new(2.0, 0.0, 0.0)],
+            [zero, Vec3::new(0.0, 3.0, 4.0)],
+        ];
+        let points = [[o, Vec3::new(3.0, 2.0, 3.0)], [o, Vec3::new(1.0, 5.0, 7.0)]];
+        for axes in [vectors, points] {
+            let (patch, bound) = plane_patch(o, axes, on).unwrap();
+            let at = |i, j| {
+                let c = patch.cpt(i, j).unwrap();
+                [c.x, c.y, c.z]
+            };
+            assert_eq!(at(0, 0), [-1.0, 2.0, 3.0]);
+            assert_eq!(at(1, 0), [5.0, 2.0, 3.0]);
+            assert_eq!(at(0, 1), [-1.0, 5.0, 7.0]);
+            assert_eq!(at(1, 1), [5.0, 5.0, 7.0]);
+            assert_eq!(patch.u_knots(), [-1.0, -1.0, 2.0, 2.0]);
+            assert_eq!(patch.v_knots(), [0.0, 0.0, 1.0, 1.0]);
+            assert!(!patch.is_rational());
+            assert!(bound > 0.0 && bound < 1e-12, "{bound}");
+        }
+        assert!(plane_patch(o, vectors, [[1.0, 1.0], [0.0, 1.0]]).is_err());
+        assert!(plane_patch(o, vectors, [[0.0, f64::INFINITY], [0.0, 1.0]]).is_err());
+        assert!(plane_patch(o, vectors, [[0.0, 1e308], [0.0, 1.0]]).is_err());
     }
 }

@@ -4,6 +4,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
 
+use super::types::{AngleExpr, LengthExpr};
+
 /// A Form continuity level, as Match's `order` and Surface's `continuity` take it: the word every
 /// other continuity takes, `g0`, `g1` or `g2` (any case), or the number the design keeps, 0, 1 or
 /// 2. The design keeps the number, so a design saved either way opens in any version.
@@ -70,6 +72,47 @@ pub struct BlendReply {
     pub surface: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bytes: Option<usize>,
+}
+
+/// Make a control cage whose smooth surface follows a mesh body, closed or open, and open it in the
+/// Form editor. The mesh body stays as it is. Whether it exists and is a mesh, and the numbers'
+/// ranges, stay the handler's to check.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FromMesh {
+    /// The mesh body, by name, in the active component. Default: the one selected body.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// About how many faces the cage has, from 6 to 6000. Default: as few as come within
+    /// `tolerance`.
+    #[serde(default)]
+    #[schemars(range(min = 6, max = 6000))]
+    pub faces: Option<u32>,
+    /// An edge of the mesh whose two triangles turn by more than this becomes a crease, from 0 to
+    /// 180 degrees; 180 makes none. Default: 30 degrees.
+    #[serde(default)]
+    pub crease_angle: Option<AngleExpr>,
+    /// How far the Form's surface may be from the mesh, from 0.000001 mm to 1 mm. Default: 0.05 mm.
+    #[serde(default)]
+    pub tolerance: Option<LengthExpr>,
+}
+/// The cage Form from Mesh opened. The distances (mm) are the largest measured at samples of the
+/// mesh and of the Form's surface: between the samples a place may be a little farther.
+#[derive(Serialize, JsonSchema)]
+pub struct FromMeshReply {
+    pub active: bool,
+    /// Control points of the cage.
+    pub points: usize,
+    /// Faces of the cage.
+    pub faces: usize,
+    /// The farthest a sample of the mesh is from the Form's surface.
+    pub mesh_to_surface: f64,
+    /// The farthest a sample of the Form's surface is from the mesh.
+    pub surface_to_mesh: f64,
+    /// The larger of the two.
+    pub deviation: f64,
+    /// Whether `deviation` is within the tolerance asked.
+    pub within_tolerance: bool,
 }
 
 /// What a Form makes when it is finished: a solid (its cage must be closed) or a surface body.

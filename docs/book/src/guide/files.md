@@ -324,9 +324,9 @@ program path is refused as `target`. The reply carries the `command` that was st
 real values, and with `wait` the app's `exit_code`. An agent's request asks first and shows the
 command the app would start.
 
-Closed meshes can be rebuilt as solids with the `mesh.convert` command (command palette,
-scripts and the control channel): a mesh with a constant cross-section as analytic planar and
-cylindrical faces, any other closed mesh as the faceted solid its triangles describe.
+Meshes can be rebuilt as solids with the `mesh.convert` command (command palette,
+scripts and the control channel): a closed mesh with a constant cross-section as analytic planar
+and cylindrical faces, any other closed mesh as the faceted solid its triangles describe.
 
 Its **Method** list chooses how the faces are found. **Standard**, the default, is the rule above.
 **Reconstruct** (`method: "reconstruct"`) paints the mesh into faces and fits each one a plane,
@@ -339,9 +339,20 @@ near the mesh; the feature's warning counts the facets of both kinds. It rebuild
 body; a mesh of several separate bodies is refused. The painting and fitting come from
 [untessellator-rs](https://github.com/romanjumper/untessellator-rs) (`crates/feature-mesh-fit/src/untessellator`).
 
-**Repair mesh first** (`repair: true`) repairs the mesh, without moving it, before either method
+**NURBS** (`method: "nurbs"`) covers the whole mesh with smooth patches, for scans and sculpted
+shapes that no plane or cylinder describes. It lays a cage of four-sided faces over the mesh, fits
+the cage's smooth surface to it and makes that surface into NURBS faces sewn along their edges. A
+closed mesh gives a solid, with a lump for each separate part; an open mesh gives a surface body.
+`faces` asks for about so many patches (6 to 6000); without it the method makes as few as come
+within the tolerance. An edge of the mesh where two triangles turn by more than `crease_angle` (30°
+unless given) stays a sharp edge; 180° keeps none. The reply gives how far the patches are from the
+mesh, both ways, measured at samples rather than proved. When that is more than the tolerance the
+body is made all the same, and the feature's warning gives the distance and what to change.
+
+**Repair mesh first** (`repair: true`) repairs the mesh, without moving it, before any method
 runs: holes filled over their own corners, doubled, flipped and stray facets put right. A mesh
-the repair cannot close is refused, naming the edges left.
+the repair cannot close is refused, naming the edges left. The NURBS method takes a mesh that is
+left open, and refuses only one that still has edges of more than two triangles.
 
 To convert a standalone STL file without adding it to the open design, use
 `file.stl_to_step` with `input` and `output` paths. It imports the STL into a temporary design,

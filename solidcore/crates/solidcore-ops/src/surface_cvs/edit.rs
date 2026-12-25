@@ -1,11 +1,16 @@
 //! [`edit_faces`]: B-spline faces of a body refitted in place to new degrees and spans, each kept
 //! only within a certified bound of how far it moved, and the body's edges kept shut.
 //!
-//! Each picked face is refitted on its own parameter box by the kernel
-//! ([`solidcore::nurbs::srf_rebuild::refit`]), so the kernel's certified bound
-//! ([`certified_distance_in`]) compares the two surfaces as they are, at every parameter. The
-//! knots each fit will have are planned before any fit (the space's, each held row's own, each
-//! inner edge's shared; [`refit_knots`]), so both the fit and the bound are sized before either
+//! A face on any other surface is taken on its exact NURBS form first (`on_forms`: a plane's
+//! bilinear patch, a cylinder's, cone's, sphere's or torus's rational net), on the same
+//! parameters, so every picked face is a B-spline face from there on; a blend's or a sweep's form
+//! is a net within a certified bound of its definition, and that bound is added to the refit's.
+//! Each is refitted over its own parameter box, the whole of its surface or a part of it, by the
+//! kernel ([`solidcore::nurbs::srf_rebuild::refit_on`]), so the kernel's certified bound
+//! ([`refit_distance`]) compares the two surfaces as they are, at every parameter. A rational
+//! face is refitted the same way, and comes back polynomial. The knots each fit will have are
+//! planned before any fit (the space's, each held row's own, each inner edge's shared;
+//! [`refit_knots_on`]), so both the fit and the bound are sized before either
 //! runs (samples, and the bound's Bézier patches on exactly those knots: [`certificate_points`])
 //! and refused past their budgets, and both poll the session's cancel token. Each edge
 //! of a picked face is then one of five kinds ([`EdgeKind`]), decided from its uses and the
@@ -48,6 +53,7 @@
 //! its tolerance can still pass through another face of a thin solid, and that is refused, not
 //! returned.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use solidcore::math::EFF_ZERO_PARAM;
@@ -56,14 +62,13 @@ use solidcore::nurbs::crv_basic::Boundary;
 use solidcore::nurbs::math::CPoint;
 use solidcore::nurbs::nurbs_crv::knots_fixup_would_move;
 use solidcore::nurbs::srf_basic::{Direction, Surface as NurbSurface};
-use solidcore::nurbs::srf_deviation::certified_distance_in;
 use solidcore::nurbs::srf_rebuild::{
-    certificate_points, held_row, knots_match, knots_onto, refit, refit_budget, refit_knots,
-    HeldRow,
+    certificate_points, held_row, knots_match, knots_onto, plane_patch, refit_budget,
+    refit_distance, refit_knots_on, refit_on, whole_box, HeldRow,
 };
 use solidcore::topology::edgeuse::p3::trim_deviation_bound;
 use solidcore::SolidError;
-use solidcore_record::brep::{Brep, Curve2, Loop, MAX_SPLINE_DEGREE};
+use solidcore_record::brep::{Brep, Curve2, Loop, Surface, MAX_SPLINE_DEGREE};
 
 use super::{
     face_spline, sided_loop, solid_verdict, splice_judged, Edit, NetRefusal, REBUILD_MAX_SAMPLES,
@@ -75,6 +80,11 @@ use crate::pcurve::EdgeUse;
 use crate::session::{read_body, run};
 use crate::surface::{record, sheet_starting};
 use crate::Error;
+
+mod fewest;
+mod trimmed;
+
+pub use fewest::{fit_faces, FaceFit};
 
 /// The most sample points one [`edit_faces`] call fits, its faces together (each face at most
 /// [`REBUILD_MAX_SAMPLES`]); the same budgets bound the Bézier patch points its certified bounds
@@ -176,7 +186,9 @@ pub struct EdgeEdited {
     /// How it took the edit.
     pub kind: EdgeKind,
     /// The most the faces' boundary along it moved: the largest bound of its picked faces; 0 for
-    /// a held edge. Its stored curve moved at most that plus its tolerance before the edit.
+    /// a held edge. Its stored curve moved at most that plus its tolerance before the edit, but
+    /// for a followed edge of a trimmed face: that is where the two faces now cross, and where
+    /// they meet at a small angle it can lie farther along them.
     pub moved_at_most: f64,
     /// The largest angle between its two faces' normals after the edit, degrees, at the stations
     /// the continuity guard measures: for an edge between two faces and a closed face's own seam,
@@ -205,8 +217,9 @@ pub enum EditRefusal {
         /// Why.
         why: NetRefusal,
     },
-    /// A face on a rational surface: the kernel's certified bound takes polynomial surfaces
-    /// only, so a refit could not say how far it moved.
+    /// A face on a rational surface with a weight that is not positive, which has no certified
+    /// bound (its points need not be between its control points). A record that validates has
+    /// none; any other rational face is refitted.
     Rational {
         /// The face.
         face: usize,
@@ -290,13 +303,21 @@ impl From<Error> for EditRefusal {
 /// A picked face as the edit reads it.
 struct Picked {
     before: NetShape,
+    /// The face's surface as a B-spline (its own, or its exact form: [`on_forms`]).
     original: NurbSurface,
+    /// How far `original` may be from the face's surface: 0 for a B-spline of its own and for an
+    /// exact form ([`on_forms`]).
+    slack: f64,
+    /// The face's box on `original`, `[[u0, u1], [v0, v1]]`: what is refitted.
+    on: [[f64; 2]; 2],
     fit: NurbSurface,
     /// Each use of the face's one loop: its edge, the side of the box it runs along, and whether
     /// its pcurve runs up that side (towards the larger parameter).
     uses: Vec<(usize, Boundary, Option<bool>)>,
     /// The degrees asked for, u and v.
     degree: [usize; 2],
+    /// The spans asked for, u and v.
+    spans: [usize; 2],
     /// The knots the refit is made to have, u and v: planned before any fit (the space's, then
     /// each held row's own, then each inner edge's shared), and installed on the fit after it.
     knots: [Vec<f64>; 2],
@@ -330,10 +351,96 @@ pub fn edit_faces(
     limits: &EditLimits,
 ) -> Result<(Brep, EditReport), EditRefusal> {
     check(edits, limits)?;
+    // the picked faces on B-spline surfaces, each its own or its surface's exact form
+    let (body, slacks) = on_forms(body, edits)?;
+    let body = body.as_ref();
+    let mut inside: BTreeSet<usize> = edits
+        .iter()
+        .map(|e| e.face)
+        .filter(|&f| trimmed::is_trimmed(body, f))
+        .collect();
+    let asked_of = |inside: &BTreeSet<usize>, in_box: bool| -> Vec<FaceRebuild> {
+        edits
+            .iter()
+            .copied()
+            .filter(|e| inside.contains(&e.face) != in_box)
+            .collect()
+    };
+    // the faces whose loops go round their boxes first, by their nets' rows; one with a side a
+    // row cannot give goes with the trimmed ones, at most every face once
+    let boxed = loop {
+        let round = asked_of(&inside, true);
+        if round.is_empty() {
+            break None;
+        }
+        match edit_boxed(body, &round, &slacks, limits) {
+            Err(EditRefusal::SideSplit { face, .. }) if inside.insert(face) => {}
+            made => break Some(made?),
+        }
+    };
+    let rest = asked_of(&inside, false);
+    if rest.is_empty() {
+        return boxed.ok_or(EditRefusal::Argument("no faces to edit"));
+    }
+    let (body, first) = match boxed {
+        Some((made, report)) => (Cow::Owned(made), report),
+        None => (Cow::Borrowed(body), EditReport::default()),
+    };
+    let (out, second) = trimmed::edit(&body, &rest, &slacks, limits)?;
+    Ok((out, joined(edits, first, second)))
+}
+
+/// The reports of the two passes of [`edit_faces`] as one: the faces in the order asked, and each
+/// edge once, by index. An edge both passes moved moved at most their sum, and is of the later
+/// kind; one a pass held is as the other left it.
+fn joined(edits: &[FaceRebuild], first: EditReport, second: EditReport) -> EditReport {
+    let mut faces = Vec::new();
+    for asked in edits {
+        faces.extend(
+            first
+                .faces
+                .iter()
+                .chain(&second.faces)
+                .find(|f| f.face == asked.face)
+                .copied(),
+        );
+    }
+    let mut edges: BTreeMap<usize, EdgeEdited> =
+        first.edges.into_iter().map(|e| (e.edge, e)).collect();
+    for e in second.edges {
+        let merged = match edges.get(&e.edge) {
+            Some(was) => EdgeEdited {
+                kind: if e.kind == EdgeKind::Held {
+                    was.kind
+                } else {
+                    e.kind
+                },
+                moved_at_most: with_slack(e.moved_at_most, was.moved_at_most),
+                ..e
+            },
+            None => e,
+        };
+        edges.insert(e.edge, merged);
+    }
+    EditReport {
+        faces,
+        edges: edges.into_values().collect(),
+    }
+}
+
+/// [`edit_faces`] for faces whose one loop goes round the four sides of their boxes, `slacks` how
+/// far each one's B-spline may be from the surface it was given on ([`on_forms`]).
+fn edit_boxed(
+    body: &Brep,
+    edits: &[FaceRebuild],
+    slacks: &BTreeMap<usize, f64>,
+    limits: &EditLimits,
+) -> Result<(Brep, EditReport), EditRefusal> {
     let mut picked: BTreeMap<usize, Picked> = BTreeMap::new();
     // every net read before any is fitted, so a face the edit cannot take costs no fit
     for asked in edits {
-        picked.insert(asked.face, read(body, asked)?);
+        let slack = slacks.get(&asked.face).copied().unwrap_or(0.0);
+        picked.insert(asked.face, read(body, asked, slack, false)?);
     }
     // each edge's kind, and the rows it sets, from the nets and the knots the refits will have:
     // no fit is needed to decide them
@@ -461,14 +568,7 @@ pub fn edit_faces(
     // the fits, each on its planned knots, its held rows its own
     for asked in edits {
         let p = picked.get_mut(&asked.face).ok_or(Error::Argument)?;
-        let original = &p.original;
-        let mut fit = run(CALL, |k| {
-            refit(k, original, asked.degree, asked.spans, REBUILD_MAX_SAMPLES).map(Ok::<_, Error>)
-        })??;
-        let [u, v] = &p.knots;
-        set_knots(&mut fit, side_along(0), u).map_err(status)?;
-        set_knots(&mut fit, side_along(1), v).map_err(status)?;
-        p.fit = fit;
+        p.fit = fitted(p)?;
     }
     for (f, side, row) in &held {
         let p = picked.get_mut(f).ok_or(Error::Argument)?;
@@ -536,8 +636,9 @@ pub fn edit_faces(
     for (&f, p) in &mut picked {
         let (original, fit) = (&p.original, &p.fit);
         let bound = run(CALL, |k| {
-            certified_distance_in(k, original, fit).map(Ok::<f64, Error>)
+            refit_distance(k, original, fit).map(Ok::<f64, Error>)
         })??;
+        let bound = with_slack(bound, p.slack);
         if bound.is_nan() || bound > limits.tolerance {
             return Err(EditRefusal::PastTolerance { face: f, bound });
         }
@@ -589,27 +690,8 @@ pub fn edit_faces(
         .map(|(&e, &(_, angle))| (e, angle))
         .collect();
     if let Some((edges_before, seams_before)) = before {
-        for (was, now) in [(edges_before, &edges_after), (seams_before, &seams_after)] {
-            for (&e, &(order, angle)) in &was {
-                let Some(order) = order else {
-                    continue;
-                };
-                let Some(&(after, angle_after)) = now.get(&e) else {
-                    return Err(EditRefusal::Failed(Error::Unsupported(
-                        "an edge's continuity no longer measures",
-                    )));
-                };
-                if after < Some(order) {
-                    return Err(EditRefusal::ContinuityLost {
-                        edge: e,
-                        before: order,
-                        after,
-                        angle_before_deg: angle,
-                        angle_after_deg: angle_after,
-                    });
-                }
-            }
-        }
+        kept_continuity(&edges_before, &edges_after)?;
+        kept_continuity(&seams_before, &seams_after)?;
     }
     // the report
     let mut report = EditReport::default();
@@ -645,6 +727,17 @@ pub fn edit_faces(
         });
     }
     Ok((out, report))
+}
+
+/// The refit of `p` over its box to the degrees and spans asked, on the knots planned for it.
+fn fitted(p: &Picked) -> Result<NurbSurface, EditRefusal> {
+    let mut fit = run(CALL, |k| {
+        refit_on(k, &p.original, p.on, p.degree, p.spans, REBUILD_MAX_SAMPLES).map(Ok::<_, Error>)
+    })??;
+    let [u, v] = &p.knots;
+    set_knots(&mut fit, side_along(0), u).map_err(status)?;
+    set_knots(&mut fit, side_along(1), v).map_err(status)?;
+    Ok(fit)
 }
 
 /// [`edit_faces`]' arguments and sample budgets, before anything is read.
@@ -719,27 +812,133 @@ fn certificates<'a>(
     Ok(())
 }
 
-/// Face `face` of `body` read ([`face_spline`]: a B-spline face of its own, untrimmed, clamped,
-/// not rational), its fit for now the surface itself.
-fn read(body: &Brep, asked: &FaceRebuild) -> Result<Picked, EditRefusal> {
+/// `bound` with `slack` more, the sum rounded up; `bound` itself where there is no slack.
+fn with_slack(bound: f64, slack: f64) -> f64 {
+    if slack == 0.0 {
+        bound
+    } else {
+        (bound + slack) * (1.0 + 2.0 * f64::EPSILON)
+    }
+}
+
+/// The polynomial `s` as a record's surface.
+fn spline_of(s: &NurbSurface) -> Surface {
+    Surface::Spline {
+        u_knots: s.u_knots().to_vec(),
+        v_knots: s.v_knots().to_vec(),
+        points: s
+            .rows()
+            .map(|row| row.iter().map(|c| [c.x, c.y, c.z]).collect())
+            .collect(),
+    }
+}
+
+/// `body` with each face of `edits` that has no B-spline surface of its own put on one, on the
+/// face's own parameters, so its box, loops and pcurves stay as they are; and how far each such
+/// face's surface may be from the one it had, for those where that is not 0. The body is
+/// borrowed where every picked face is a B-spline already.
+/// - A face with its NURBS form ([`solidcore_record::brep::Face::nurbs`]): that form, which is
+///   the face's geometry (a cylinder's, cone's, sphere's, torus's, revolution's exact form, a
+///   ball patch's net). A blend's or a sweep's is a net certified within its definition's bound,
+///   which the kernel says.
+/// - A plane: its bilinear patch over the face's box ([`plane_patch`]), exact but for the rounding
+///   of its four corners.
+///
+/// Any other face is left for [`read`] to refuse by its kind; a record that validates has none.
+fn on_forms<'a>(
+    body: &'a Brep,
+    edits: &[FaceRebuild],
+) -> Result<(Cow<'a, Brep>, BTreeMap<usize, f64>), EditRefusal> {
+    let mut out = Cow::Borrowed(body);
+    let mut slacks: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut certified: Vec<usize> = Vec::new();
+    for &FaceRebuild { face, .. } in edits {
+        let Some(f) = body.faces.get(face) else {
+            continue;
+        };
+        let mut as_patch = |o: [f64; 3], axes: [[[f64; 3]; 2]; 2]| {
+            let point = solidcore::Vec3::from_array;
+            let (patch, slack) =
+                plane_patch(point(o), axes.map(|a| a.map(point)), f.domain).map_err(status)?;
+            slacks.insert(face, slack);
+            Ok::<_, EditRefusal>(spline_of(&patch))
+        };
+        let form = match (&f.surface, &f.nurbs) {
+            (Surface::Blend { .. } | Surface::Sweep { .. }, Some(form)) => {
+                certified.push(face);
+                form.clone()
+            }
+            (_, Some(form)) => form.clone(),
+            (
+                &Surface::Plane {
+                    origin,
+                    u_axis,
+                    v_axis,
+                },
+                None,
+            ) => as_patch(origin, [[[0.0; 3], u_axis], [[0.0; 3], v_axis]])?,
+            (
+                &Surface::PlaneThrough {
+                    origin,
+                    u_point,
+                    v_point,
+                },
+                None,
+            ) => as_patch(origin, [[origin, u_point], [origin, v_point]])?,
+            _ => continue,
+        };
+        if let Some(f) = out.to_mut().faces.get_mut(face) {
+            f.surface = form;
+            f.nurbs = None;
+        }
+    }
+    if !certified.is_empty() {
+        let (kb, order) = Body::from_record(body, true)?;
+        for face in certified {
+            let f = crate::order::face(&order, face)?;
+            let bound = read_body(CALL, &kb, |_, b| {
+                Ok(Ok::<_, Error>(b.face(f)?.surface.as_ref().map(
+                    solidcore::surface::surface::Surface::certified_bound,
+                )))
+            })??
+            .ok_or(Error::Argument)?;
+            slacks.insert(face, bound);
+        }
+    }
+    Ok((out, slacks))
+}
+
+/// Face `face` of `body` read ([`face_spline`]: a B-spline face, clamped), `slack` how far that
+/// surface may be from the one the face was given on, its fit for now the surface itself. Its
+/// loop's uses are read with the sides of its box they run along, or none for a face trimmed
+/// `inside` its box.
+fn read(body: &Brep, asked: &FaceRebuild, slack: f64, inside: bool) -> Result<Picked, EditRefusal> {
     let face = asked.face;
-    let (read, original) = face_spline(body, face, REBUILD_MAX_SAMPLES)
+    let (mut read, original) = face_spline(body, face, REBUILD_MAX_SAMPLES)
         .map_err(|why| EditRefusal::Net { face, why })?;
-    if read.rational {
+    if read.net.weights.iter().any(|w| w.is_nan() || *w <= 0.0) {
         return Err(EditRefusal::Rational { face });
     }
+    let f = body.faces.get(face).ok_or(Error::Argument)?;
+    let sided = if inside {
+        Ok(Vec::new())
+    } else {
+        sided_loop(f)
+    };
+    // a face on a part of its surface is refitted over that part's box
+    read.trimmed = sided.is_err();
     if let Some(why) = read.edit_refusal() {
         return Err(EditRefusal::Net { face, why });
     }
-    let f = body.faces.get(face).ok_or(Error::Argument)?;
-    let uses = sided_loop(f)?
+    let uses = sided?
         .into_iter()
         .map(|(u, side)| {
             let e = usize::try_from(u.edge).map_err(|_| Error::Argument)?;
             Ok((e, side, rises(&u.pcurve, side)))
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    let [uk, vk] = refit_knots(&original, asked.degree, asked.spans)
+    let on = f.domain;
+    let [uk, vk] = refit_knots_on(&original, on, asked.degree, asked.spans)
         .map_err(status)?
         .ok_or(EditRefusal::Argument("a degree or span count out of range"))?;
     Ok(Picked {
@@ -749,8 +948,11 @@ fn read(body: &Brep, asked: &FaceRebuild) -> Result<Picked, EditRefusal> {
         },
         fit: original.clone(),
         original,
+        slack,
+        on,
         uses,
         degree: asked.degree,
+        spans: asked.spans,
         knots: [uk, vk],
         bound: 0.0,
     })
@@ -1177,8 +1379,12 @@ fn unproved(
 }
 
 /// The picked face's own boundary row along `side` in its refit's space there, when that space
-/// holds it (the kernel's [`held_row`]).
+/// holds it (the kernel's [`held_row`]); `None` for a face on a part of its surface, whose sides
+/// are not the net's rows.
 fn hold(p: &Picked, side: Boundary) -> Result<Option<HeldRow>, EditRefusal> {
+    if p.on != whole_box(&p.original).map_err(status)? {
+        return Ok(None);
+    }
     let (degree, knots) = planned(p, direction(side));
     let original = &p.original;
     let row = run(CALL, |_| {
@@ -1292,6 +1498,33 @@ fn edge_orders(
         out.insert(s.edge, measured(s));
     }
     Ok(out)
+}
+
+/// Refuses an edge of `was` (each edge's order and angle before) that measures less in `now`.
+fn kept_continuity(
+    was: &BTreeMap<usize, (Option<usize>, f64)>,
+    now: &BTreeMap<usize, (Option<usize>, f64)>,
+) -> Result<(), EditRefusal> {
+    for (&e, &(order, angle)) in was {
+        let Some(order) = order else {
+            continue;
+        };
+        let Some(&(after, angle_after)) = now.get(&e) else {
+            return Err(EditRefusal::Failed(Error::Unsupported(
+                "an edge's continuity no longer measures",
+            )));
+        };
+        if after < Some(order) {
+            return Err(EditRefusal::ContinuityLost {
+                edge: e,
+                before: order,
+                after,
+                angle_before_deg: angle,
+                angle_after_deg: angle_after,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The continuity of each closed face's own seam of `seams`, on the surface `surface` gives of

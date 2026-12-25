@@ -8,7 +8,8 @@ use cad_values::{Plane, Seg2, Vec2, Vec3};
 pub use solidcore_record::brep::Curve;
 use solidcore_record::brep::Curve2;
 use solidcore_record::curve_query::{
-    Crossing, CubicPiece, CurvePoint, CurveRayPoint, EllipseClosest, EllipseTarget, FitSplineBounds, PlanarBsplineClosest, PlaneSection,
+    Crossing, CubicPiece, CurvePoint, CurveRayPoint, EllipseClosest, EllipseTarget, FitSplineBounds, PlanarBsplineClosest, PlaneSection, RebuildAsk,
+    RebuildEnds, Rebuilt,
 };
 use solidcore_record::projection::PlanarSpline;
 
@@ -249,9 +250,10 @@ pub trait Curves: Backend {
     /// (a profile split into faces, a sketch spline kept as its spans) come back as that curve,
     /// with as few control points as its smoothness allows; every piece is in one chain.
     fn join_bezier_chains(&self, pieces: &[Vec<[f64; 2]>], tolerance: f64) -> Vec<BezierChain>;
-    /// `curve` (a clamped spline) refitted as a clamped spline of `degree` on `[0, 1]` within
-    /// `tolerance` of it at every parameter, through its ends (leaving along `start`, reaching
-    /// along `end`, where given), with the certified bound of how far it is from `curve`.
+    /// `curve` (a clamped spline or rational spline) refitted as a clamped spline of `degree` on
+    /// `[0, 1]` within `tolerance` of it at every parameter, through its ends (leaving along
+    /// `start`, reaching along `end`, where given), with the certified bound of how far it is from
+    /// `curve`.
     fn rebuild_within(
         &self,
         curve: &Curve,
@@ -260,6 +262,16 @@ pub trait Curves: Backend {
         start: Option<[f64; 3]>,
         end: Option<[f64; 3]>,
     ) -> Result<(Curve, f64), CurveRefused>;
+    /// Any curve over `interval` of its parameter (radians on a circle or an ellipse) rebuilt as a
+    /// spline on `[0, 1]`: with the count of control points asked for, on even knots, or with the
+    /// fewest found within a tolerance. A curve that ends where it starts along the direction it
+    /// started in gives a closed periodic spline (its first `degree` points repeated after its
+    /// last), one with a corner there a clamped spline whose last point is its first, an open one
+    /// a clamped spline through its ends. `ends` holds the directions of the ends an open or a
+    /// cornered curve has. The answer carries the certified bound of the distance at equal shares
+    /// of the interval, and where it was found farthest. A tolerance out of reach is refused
+    /// with the bound that was reached.
+    fn rebuild_curve(&self, curve: &Curve, interval: [f64; 2], ask: RebuildAsk, ends: RebuildEnds) -> Result<Rebuilt, CurveRefused>;
     /// Splines through `p` (closed when `periodic`), each at most `limit` points.
     fn fit_splines(&self, p: &[Vec2], periodic: bool, limit: usize) -> Result<Vec<PlanarSpline>, CurveRefused>;
     /// Whether `n` control points of `degree` with explicit clamped `knots` and positive `weights`

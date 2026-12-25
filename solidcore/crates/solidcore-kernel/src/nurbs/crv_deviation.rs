@@ -57,7 +57,9 @@
 //! lost to underflow.
 //!
 //! [`certified_rational_distance_by_span`] is the span bound for two rational curves, formed
-//! from the bounds of their homogeneous points and of their weights (its docs).
+//! from the bounds of their homogeneous points and of their weights (its docs). The bound of a
+//! fit against a source that may be rational, closed or a part of a curve, cut down to the
+//! distance itself, is [`fitted`]'s.
 //!
 //! Deviations: none (no upstream counterpart). Non-rational 3D curves only, of degree 1 to
 //! [`MAX_DEGREE`], but for [`certified_rational_distance_by_span`] (rational 3D curves with
@@ -71,6 +73,8 @@ use crate::math::Vec3;
 use crate::nurbs::crv_basic::Curve;
 use crate::nurbs::knots::{Side, MAX_DEGREE};
 use crate::nurbs::math::{gamma, CPoint, NOW, NOZ};
+
+pub mod fitted;
 
 const OP: &str = "nurbs::crv_deviation::certified_distance";
 const OP_BY_SPAN: &str = "nurbs::crv_deviation::certified_distance_by_span";

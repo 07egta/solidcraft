@@ -211,11 +211,6 @@ const WALL_LABELS: [&str; 4] = ["Center", "Inside", "Outside", "Two Sides"];
 const SECTION_KEEP: [&str; 3] = ["This side", "Other side", "Slice"];
 /// Split Body's choices of what a face tool cuts with, as message ids, in the order of
 /// `Kind::Split`'s `sheet` and the command's `tool_sheet` (#9305).
-/// Convert Mesh's methods: each label's message id and the command's `method`.
-pub(crate) const MESH_CONVERT_METHODS: [(&str, &str); 2] =
-    [("ui.mesh_convert.method.standard", "standard"), ("ui.mesh_convert.method.reconstruct", "reconstruct")];
-/// The labels of [`MESH_CONVERT_METHODS`], in its order, for the dialog's choice.
-pub(crate) const MESH_CONVERT_METHOD_LABELS: [&str; 2] = [MESH_CONVERT_METHODS[0].0, MESH_CONVERT_METHODS[1].0];
 pub(crate) const SPLIT_SHEETS: [&str; 3] = ["ui.split_body.cut_with.extended", "ui.split_body.cut_with.faces", "ui.split_body.cut_with.body"];
 /// The `tool_sheet` of each of [`SPLIT_SHEETS`].
 const SPLIT_SHEET_PARAMS: [&str; 3] = ["extended", "faces", "body"];
@@ -442,10 +437,12 @@ crate::dialog_descriptor::dialog_descriptors! {
             /// An imported mesh body rebuilt as editable faces (#3001).
             MeshConvert {
                 tolerance: String,
-                /// The index in [`MESH_CONVERT_METHODS`].
+                /// The index in [`crate::dialogs_mesh_convert::METHODS`].
                 method: usize,
                 /// Repair the mesh before converting it (holes, doubled, flipped and stray facets).
                 repair: bool,
+                /// The rows of the NURBS method alone.
+                nurbs: crate::dialogs_mesh_convert::NurbsOpts,
             },
             /// A separate reduced copy of a mesh.
             MeshReduce {
@@ -1255,8 +1252,14 @@ fn adopt_dialog(app: &mut SolveApp, mut prepared: solidcraft_engine::ComputedCom
         let offset = (id == crate::dialogs_offset_curve::COMMAND).then(|| crate::dialogs_offset_curve::status(&reply)).flatten();
         // The turns and pitch the helix made, which its end angle can round.
         let offset = offset.or_else(|| (id == crate::dialogs_helix::COMMAND).then(|| crate::dialogs_helix::status(&reply)).flatten());
+        // The NURBS patches Convert Mesh made, and how far they are from the mesh.
+        let offset = offset.or_else(|| (id == "mesh.convert").then(|| crate::dialogs_mesh_convert::status(app, &reply)).flatten());
+        // How far a rebuilt face moved at most: new, and on an edit's OK.
+        let rebuilt = matches!(d.kind, Kind::Surface(crate::dialogs_surface::Surf::Rebuild(_)))
+            .then(|| crate::dialogs_rebuild_surface::status(app, &reply))
+            .flatten();
         app.command_completed(&id, Ok(reply))?;
-        if let Some(why) = stop.or(offset) {
+        if let Some(why) = stop.or(offset).or(rebuilt) {
             app.set_status(why, false);
         }
     }
@@ -1788,7 +1791,7 @@ impl Dialog {
                 path_pattern_inputs(),
             ),
             "mesh.convert" => Dialog::new(
-                Kind::MeshConvert { tolerance: crate::length_input::model(&s.doc, 0.05), method: 0, repair: false },
+                Kind::MeshConvert { tolerance: crate::length_input::model(&s.doc, 0.05), method: 0, repair: false, nurbs: Default::default() },
                 vec![SelInput::new("Mesh body", BODIES, false)],
             ),
             "mesh.reduce" => Dialog::new(
@@ -8817,6 +8820,8 @@ fn recall(app: &SolveApp, dialog: &mut Dialog) {
         // curve, so a new Offset Curve adds one of its own.
         (Kind::Surface(crate::dialogs_surface::Surf::OffsetCurve(o)), _) => o.link = None,
         (Kind::Surface(crate::dialogs_surface::Surf::Helix(o)), _) => o.link = None,
+        // The values applied last come back, rather than the new face's own net.
+        (Kind::Surface(crate::dialogs_surface::Surf::Rebuild(o)), _) => o.started = true,
         // The Continuity row and Join come back; each curve's own continuity and strength were
         // kept on that dialog's picks, so a new one starts with its own (#24168 review).
         (
@@ -11674,19 +11679,13 @@ fn feature_commands(app: &SolveApp, d: &Dialog, preview: bool) -> Result<Vec<(St
             }
             ("construct.plane.offset", p)
         }
-        Kind::MeshConvert { tolerance, method, repair } => {
+        Kind::MeshConvert { tolerance, method, repair, nurbs } => {
             need(0, "the mesh body")?;
             let body = match sels(d, 0).first() {
                 Some(Sel::Body { name }) => name.clone(),
                 _ => return Err("pick the mesh body to convert".into()),
             };
-            let method = MESH_CONVERT_METHODS.get(*method).map_or("standard", |(_, value)| value);
-            // `repair` only when ticked: off is the command's default, so the call is as before.
-            let mut params = json!({"body": body, "tolerance": tolerance, "method": method});
-            if *repair {
-                params["repair"] = json!(true);
-            }
-            ("mesh.convert", params)
+            ("mesh.convert", crate::dialogs_mesh_convert::params(&body, tolerance, *method, *repair, nurbs)?)
         }
         Kind::MeshReduce { mode, count, percentage } => {
             need(0, "the mesh body")?;

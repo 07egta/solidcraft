@@ -53,8 +53,8 @@ pub mod align;
 mod edit;
 mod field;
 pub use edit::{
-    edit_faces, EdgeEdited, EdgeKind, EditLimits, EditRefusal, EditReport, FaceEdited, FaceRebuild,
-    NetShape, EDIT_MAX_SAMPLES,
+    edit_faces, fit_faces, EdgeEdited, EdgeKind, EditLimits, EditRefusal, EditReport, FaceEdited,
+    FaceFit, FaceRebuild, NetShape, EDIT_MAX_SAMPLES,
 };
 pub use field::{field_face, field_of_moves, offset_field};
 pub use solidcore::nurbs::offset_field::{Lock as FieldLock, Locks as FieldLocks, OffsetField};
@@ -1690,8 +1690,8 @@ pub fn move_net(
 /// and fitted by least squares through its boundary rows). [`edit_faces`] refits a body's
 /// faces the same way, each on its own box.
 ///
-/// A rational surface (an analytic face's exact form) is not rebuilt: the kernel's certified
-/// bound takes polynomial surfaces only, so a refit could not say how far it moved.
+/// A rational surface (an analytic face's exact form) is not rebuilt here; [`edit_faces`]
+/// rebuilds one.
 ///
 /// # Errors
 /// As [`control_net`]; [`Error::Unsupported`] for a rational surface; [`Error::Argument`] for
@@ -1713,7 +1713,7 @@ pub fn rebuild(
     let ((u, v), points) = untrimmed(&sheet)?;
     if points.is_rational() {
         return Err(Error::Unsupported(
-            "a rational surface: no certified bound for its refit",
+            "a rational surface: edit_faces rebuilds one",
         ));
     }
     let degrees_ok = |d: usize| (1..=MAX_SPLINE_DEGREE).contains(&d);

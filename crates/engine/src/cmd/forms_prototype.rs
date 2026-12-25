@@ -11,6 +11,7 @@ use solidcraft_geom::prelude::*;
 mod blend;
 #[cfg(test)]
 mod freeze_tests;
+mod from_mesh;
 mod pipe;
 mod pull;
 mod refined_weld;
@@ -50,6 +51,7 @@ const SURFACE: TypedContract<params::Surface> = TypedContract::new();
 const PIPE: TypedContract<params::Pipe> = TypedContract::new();
 const BLEND_IMPORT: TypedContract<params::BlendImport> = TypedContract::new();
 const BLEND_EXPORT: TypedContract<params::BlendExport> = TypedContract::new();
+const FROM_MESH: TypedContract<params::FromMesh> = TypedContract::new();
 
 /// The Form editor's state, as `Form::inspect` gives it: the reply of the commands whose notes end
 /// with it.
@@ -68,6 +70,9 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("form.blend.export","Export Blender Forms",crate::checked!("form.blend.export",blend::export)).icon("edit").at("SURFACE","FORMS")
         .noundo().doc_only().contract(&BLEND_EXPORT).output(output_schema_for::<params::BlendReply>)
         .params("path: .blend destination; surface?: false (editable quad cages with subdivision and creases) or true (evaluated CAD triangle meshes, no subdivision modifier); features?: saved feature ids (cages require Forms); name?: current editor object name; tolerance?, operation?, targets?: active Form fitting/Finish options. Default: current editor and staged Forms, otherwise saved Forms for cages or current bodies for surfaces. Export never finishes the live editor."),
+    CommandSpec::new("form.from_mesh","Form from Mesh",crate::checked!("form.from_mesh",from_mesh::from_mesh)).icon("edit")
+        .noundo().doc_only().contract(&FROM_MESH).output(output_schema_for::<params::FromMeshReply>)
+        .params("body?: mesh body name (default: the selected mesh body), closed or open, in the active component; faces?: about how many cage faces, 6…6000 (default: as few as come within the tolerance); crease_angle?: angle expression 0…180° (default 30 deg), an edge whose two triangles turn by more stays a crease; tolerance?: length expression 0.000001…1 mm (default 0.05 mm). Open an editable cage whose smooth surface follows the mesh in the Form editor; the mesh stays. Finish saves the Form, Cancel discards it. → active, points, faces, mesh_to_surface, surface_to_mesh, deviation (mm, measured at samples), within_tolerance; the cage is made also when it is not within the tolerance. For a body in one step use mesh.convert with method nurbs."),
     CommandSpec::new("form.pipe","Form Pipe",crate::checked!("form.pipe",pipe::create)).begins_edit().icon("edit").at("SURFACE","FORMS")
         .noundo().doc_only().contract(&PIPE).output(output_schema_for::<params::Reply>)
         .params("sketch and optional curves, or body and optional edges: source path; diameter?, section_density?:1..12, path_samples?:1..20. Overrides replace the segment list; zero diameter/samples inherit globals. regenerate?: false, required to replace a sculpted pipe cage."),
@@ -2377,6 +2382,41 @@ mod tests {
         std::fs::remove_file(&destination).unwrap();
         let _ = std::fs::remove_file(folder.join("export.blend.bak"));
         std::fs::remove_dir(folder).unwrap();
+    }
+    /// A box mesh of 10 x 20 x 30 mm, its edges sharp: the cage finishes as a box of 6000 mm3
+    /// beside the mesh, and undo brings the Form it replaced back.
+    #[test]
+    fn a_form_from_a_mesh_is_edited_and_finished_like_any_form() {
+        let mut s = crate::tests::imported_box();
+        s.execute("form.prototype.create", &json!({"size":10,"segments":[1,1,1]})).unwrap();
+        let original = s.forms_prototype.as_ref().unwrap().cage.clone();
+        let features = s.doc.features.len();
+        for (params, why) in [
+            (json!({"body":"Nope"}), "no body `Nope`"),
+            (json!({"body":"Mesh","faces":5}), "`faces` must be a whole number from 6 to 6000"),
+            (json!({"body":"Mesh","crease_angle":"181 deg"}), "crease angle"),
+            (json!({"body":"Mesh","tolerance":"2 mm"}), "0.000001 to 1 mm"),
+        ] {
+            let refused = s.execute("form.from_mesh", &params).unwrap_err().to_string();
+            assert!(refused.contains(why), "{params}: {refused}");
+            assert_eq!(s.forms_prototype.as_ref().unwrap().cage, original);
+        }
+        let made = s.execute("form.from_mesh", &json!({"body":"Mesh","faces":24,"crease_angle":"30 deg"})).unwrap();
+        let form = s.forms_prototype.as_ref().unwrap();
+        assert_eq!((made["points"].as_u64(), made["faces"].as_u64()), (Some(form.cage.points.len() as u64), Some(form.cage.faces.len() as u64)));
+        assert!(!form.cage.edge_creases.is_empty());
+        assert!(form.placement.origin.dist(Vec3::new(5., 10., 15.)) < 1e-9, "{:?}", form.placement.origin);
+        s.execute("form.prototype.undo", &json!({})).unwrap();
+        assert_eq!(s.forms_prototype.as_ref().unwrap().cage, original);
+        s.execute("form.prototype.redo", &json!({})).unwrap();
+        assert_eq!(s.doc.features.len(), features, "nothing is saved before Finish");
+        s.execute("form.prototype.commit", &json!({})).unwrap();
+        let state = s.model.state();
+        assert!(state.body("Mesh").unwrap().body.is_mesh(), "the mesh stays");
+        let made = state.bodies.iter().find(|b| !b.body.is_mesh()).unwrap();
+        assert!(!made.body.is_surface() && made.body.validity().is_empty());
+        let volume = solidcraft_kernel::measure(&made.body).unwrap().volume;
+        assert!((volume - 6000.).abs() < 1e-6, "{volume}");
     }
     #[test]
     fn pipe_sources_and_rigid_offsets_use_the_author_component_frame_once() {

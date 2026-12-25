@@ -50,6 +50,7 @@ impl Cage {
 /// a seam within 0.5° as one edge of both faces.
 const STAR_LEVEL: usize = 5;
 
+/// The first fit of `grids` within `tolerance`, or `None`; `last` is the last one's distance.
 pub(crate) fn fit(
     grids: &[Vec<Vec3>],
     fine: &[Vec<Vec3>],
@@ -59,6 +60,43 @@ pub(crate) fn fit(
     exact: Option<&[Option<NurbsSurface>]>,
     rings: &[StarRing],
 ) -> Result<Option<Fit>> {
+    let mut within = None;
+    fits(grids, fine, level, exact, rings, &mut |fit| {
+        *last = fit.sampled_deviation;
+        if *last <= tolerance {
+            within = Some(fit);
+        }
+        Ok(*last <= tolerance)
+    })?;
+    Ok(within)
+}
+
+/// The closest fit of `grids`, looked for until one is within `tolerance`. `stop` is asked at each.
+pub(super) fn closest(grids: &[Vec<Vec3>], fine: &[Vec<Vec3>], level: usize, tolerance: f64, stop: &dyn Fn() -> bool) -> Result<Fit> {
+    let mut best: Option<Fit> = None;
+    fits(grids, fine, level, None, &[], &mut |fit| {
+        if stop() {
+            return Err(super::stopped());
+        }
+        let reached = fit.sampled_deviation <= tolerance;
+        if best.as_ref().is_none_or(|held| fit.sampled_deviation < held.sampled_deviation) {
+            best = Some(fit);
+        }
+        Ok(reached)
+    })?;
+    best.ok_or_else(|| bad("the patch fit gave no patches"))
+}
+
+/// Fits of `grids` at more and more of their stations, each given to `take` until it answers true
+/// or the stations run out.
+fn fits(
+    grids: &[Vec<Vec3>],
+    fine: &[Vec<Vec3>],
+    level: usize,
+    exact: Option<&[Option<NurbsSurface>]>,
+    rings: &[StarRing],
+    take: &mut dyn FnMut(Fit) -> Result<bool>,
+) -> Result<()> {
     let span = 1_usize << level;
     let width = span + 1;
     let check = 2 * span + 1;
@@ -101,16 +139,16 @@ pub(crate) fn fit(
             }
             patches.push(patch);
         }
-        *last = worst;
-        if worst <= tolerance {
-            return Ok(Some(Fit {
-                root_basis: Some(RootBasis { level, indices: indices.iter().copied().collect() }),
-                patch_roots: (0..patches.len()).collect(),
-                charts: (0..patches.len()).map(PatchChart::whole).collect(),
-                patches,
-                sampled_deviation: worst,
-                subdivision_level: level,
-            }));
+        let fit = Fit {
+            root_basis: Some(RootBasis { level, indices: indices.iter().copied().collect() }),
+            patch_roots: (0..patches.len()).collect(),
+            charts: (0..patches.len()).map(PatchChart::whole).collect(),
+            patches,
+            sampled_deviation: worst,
+            subdivision_level: level,
+        };
+        if take(fit)? {
+            return Ok(());
         }
         let previous = indices.len();
         for i in at {
@@ -128,7 +166,7 @@ pub(crate) fn fit(
             indices.extend([next, span - next]);
         }
         if indices.len() == previous || indices.len() > 33 {
-            return Ok(None);
+            return Ok(());
         }
     }
 }

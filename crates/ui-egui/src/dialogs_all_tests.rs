@@ -1124,6 +1124,7 @@ fn control_role(command: &str, label: &str) -> Option<egui::accesskit::Role> {
         "ui.pattern_distance_type" if command == "solid.pattern.path" => return None, // Spacing | Extent
         "Target" if command == "mesh.reduce" => return None, // segmented target modes
         "ui.fair_strength" | "ui.fair_iterations" => return None,
+        "ui.rebuild_surface.degree_u" | "ui.rebuild_surface.degree_v" | "ui.rebuild_surface.spans_u" | "ui.rebuild_surface.spans_v" => return None,
         "Size" if matches!(command, "solid.cylinder" | "solid.sphere") => return None, // Diameter | Radius
         "Continuity" | "Start continuity" | "End continuity" | "Corners" | "Cells" | "Profile" => return None,
         "Operation" if command == "solid.mirror" => return None,
@@ -1996,6 +1997,93 @@ fn cell_grid_edit_sends_a_re_picked_anchor_even_at_the_point_it_showed() {
     assert_eq!(anchor(&h.app, &d), crate::selection::point_value(shown), "{:?}", d.extra);
 }
 
+/// A lone sheet "Sheet": the open fit spline through four points, a clamped cubic of three spans
+/// (3 + 3 = 6 control points), extruded 10 straight up (degree 1, one span, 2 points).
+fn spline_sheet(h: &mut Harness) -> Sel {
+    h.app.run("sketch.create", json!({"plane": "XY", "name": "Open"})).unwrap();
+    let made = h.app.run("sketch.spline.fit_point", json!({"points": [[0, 0], [10, 5], [20, 0], [30, 5]]})).unwrap();
+    h.app.run("sketch.finish", json!({})).unwrap();
+    let curve = made["created"]["curves"][0].clone();
+    h.app.run("surface.extrude", json!({"sketch": "Open", "curves": [curve], "distance": 10, "body_name": "Sheet"})).unwrap();
+    face_sel(&h.app.session, Vec3::new(10.0, 5.0, 5.0)).unwrap()
+}
+
+fn rebuild_opts(d: &mut Dialog) -> &mut crate::dialogs_rebuild_surface::RebuildOpts {
+    let Kind::Surface(crate::dialogs_surface::Surf::Rebuild(o)) = &mut d.kind else { panic!("the Rebuild Surface dialog") };
+    o
+}
+
+/// The texts the form showed in its last frame.
+fn form_texts(h: &Harness) -> Vec<String> {
+    let nodes = &h.output.accesskit_update.as_ref().unwrap().nodes;
+    nodes.iter().filter_map(|(_, n)| n.label().or(n.value()).map(str::to_owned)).collect()
+}
+
+/// Rebuild Surface starts from the net of the first face picked (6 × 2 points of degree 3 × 1:
+/// three spans and one), once: the present net shows next to the new one, which is spans plus
+/// degree each way, and no later pick changes a value.
+#[test]
+fn rebuild_surface_shows_the_present_net_beside_the_new_one() {
+    let mut h = Harness::new();
+    let face = spline_sheet(&mut h);
+    let mut d = Dialog::for_command(&h.app, "surface.rebuild").unwrap();
+    draw_form(&mut h, &mut d, "surface.rebuild");
+    assert!(scenario::rect_of("dialog:row:ui.rebuild_surface.present_net").is_none(), "nothing picked: no present net");
+    assert!(apply_commands(&h.app, &d).is_err());
+
+    d.inputs[0].items = vec![face.clone()];
+    draw_form(&mut h, &mut d, "surface.rebuild");
+    let o = rebuild_opts(&mut d);
+    assert_eq!((o.degree, o.spans), ([3, 1], [3, 1]));
+    let shown = form_texts(&h);
+    assert_eq!(shown.iter().filter(|t| *t == "6 × 2 control points, degree 3 × 1").count(), 2, "present and new: {shown:?}");
+
+    // Two cubic spans along: 2 + 3 = 5 points. Degree 2 up in one span: 1 + 2 = 3.
+    let o = rebuild_opts(&mut d);
+    (o.spans, o.degree) = ([2, 1], [3, 2]);
+    draw_form(&mut h, &mut d, "surface.rebuild");
+    let shown = form_texts(&h);
+    assert!(shown.iter().any(|t| t == "6 × 2 control points, degree 3 × 1"), "the present net stays: {shown:?}");
+    assert!(shown.iter().any(|t| t == "5 × 3 control points, degree 3 × 2"), "the new net: {shown:?}");
+    d.inputs[0].items.clear();
+    d.inputs[0].items.push(face);
+    draw_form(&mut h, &mut d, "surface.rebuild");
+    assert_eq!(rebuild_opts(&mut d).spans, [2, 1], "a pick after the first changes no value");
+}
+
+/// OK says how far the faces moved at most, on a new rebuild and on an edit of it, and Edit
+/// Feature opens the dialog with the stored values and picks. Three cubic spans hold the sheet as
+/// it is, so the bound is roundoff: at most a nanometre once rounded up.
+#[test]
+fn rebuild_surface_reports_its_bound_and_edits_in_place() {
+    let mut h = Harness::new();
+    let face = spline_sheet(&mut h);
+    let mut d = Dialog::for_command(&h.app, "surface.rebuild").unwrap();
+    d.inputs[0].items = vec![face];
+    draw_form(&mut h, &mut d, "surface.rebuild");
+    let said = |h: &Harness| h.app.status.as_ref().map(|(text, ..)| text.clone()).unwrap_or_default();
+    super::run_dialog(&mut h.app, &d).unwrap();
+    assert!(["0 mm", "0.000001 mm"].iter().any(|b| said(&h) == format!("Rebuild Surface: the faces moved by at most {b}")), "{}", said(&h));
+
+    let id = h.app.session.doc.features.last().unwrap().id;
+    let stored = |h: &Harness| serde_json::to_value(&h.app.session.doc.feature(id).unwrap().kind).unwrap();
+    let made = stored(&h);
+    assert_eq!((&made["degree"], &made["spans"]), (&json!({"u": 3, "v": 1}), &json!({"u": 3, "v": 1})), "{made}");
+    h.app.edit_feature(id);
+    let mut d = h.app.dialog.take().expect("Edit Feature opens the dialog");
+    assert_eq!(d.inputs[0].items.len(), 1);
+    let o = rebuild_opts(&mut d);
+    assert_eq!((o.degree, o.spans, o.continuity, o.tolerance.as_str()), ([3, 1], [3, 1], 0, "0.05 mm"));
+    // Six even spans hold every curve three do: the bound stays roundoff.
+    o.spans = [6, 1];
+    o.continuity = 1;
+    h.app.status = None;
+    super::run_dialog(&mut h.app, &d).unwrap();
+    assert!(said(&h).starts_with("Rebuild Surface: the faces moved by at most 0"), "{}", said(&h));
+    let made = stored(&h);
+    assert_eq!((&made["spans"], &made["continuity"]), (&json!({"u": 6, "v": 1}), &json!("g0")), "{made}");
+}
+
 form_case!(replace_face, "solid.replace_face", []);
 form_case!(boundary_fill, "solid.boundary_fill", ["Cells", "Operation"]);
 form_case!(align, "solid.align", ["Object Type"]);
@@ -2193,6 +2281,20 @@ form_case!(surface_offset, "surface.offset", ["Distance"]);
 form_case!(surface_ruled, "surface.ruled", ["Distance", "Type", "Corners"]);
 form_case!(surface_stitch, "surface.stitch", ["Tolerance"]);
 form_case!(surface_fair, "surface.fair", ["ui.fair_strength", "ui.fair_iterations", "Tolerance"]);
+form_case!(
+    surface_rebuild,
+    "surface.rebuild",
+    [
+        "ui.rebuild_surface.degree_u",
+        "ui.rebuild_surface.degree_v",
+        "ui.rebuild_surface.spans_u",
+        "ui.rebuild_surface.spans_v",
+        "ui.rebuild_surface.present_net",
+        "ui.rebuild_surface.new_net",
+        "Tolerance",
+        "Continuity"
+    ]
+);
 form_case!(surface_match, "surface.match", ["Continuity"]);
 form_case!(surface_fillet, "surface.fillet", ["Radius", "ui.trim"]);
 form_case!(surface_chamfer, "surface.chamfer", ["Chamfer Type", "Distance", "ui.trim"]);

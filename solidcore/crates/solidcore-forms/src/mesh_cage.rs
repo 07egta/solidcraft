@@ -27,6 +27,7 @@ pub mod fit;
 mod flat;
 pub mod layout;
 mod pairing;
+mod share;
 pub mod source;
 mod tidy;
 
@@ -146,6 +147,7 @@ pub fn cage_of_mesh(
             Err(error) => return Err(error),
         };
         let within = deviation.max() <= options.tolerance;
+        let over = deviation.max() / options.tolerance;
         if best
             .as_ref()
             .is_none_or(|held| deviation.max() < held.deviation.max())
@@ -159,7 +161,7 @@ pub fn cage_of_mesh(
                 tidied,
             });
         }
-        let more = faces.saturating_mul(2).min(MAX_CAGE_FACES);
+        let more = more_faces(faces, over).min(MAX_CAGE_FACES);
         // A layout that did not grow (a mesh with no more facets to follow) will not grow again.
         if within || options.faces.is_some() || more <= faces || count >= MAX_CAGE_FACES {
             break;
@@ -171,6 +173,14 @@ pub fn cage_of_mesh(
     };
     made.rounds = rounds;
     Ok(made)
+}
+
+/// How many faces to try after `faces` left the surface `over` tolerances from the mesh: a cubic
+/// comes nearer with the fourth power of its length, so with the square of their number. A few
+/// more are asked for than that, so that one more round is mostly the last.
+fn more_faces(faces: usize, over: f64) -> usize {
+    let share = 1.15 * over.max(1.0).sqrt();
+    (faces as f64 * share.clamp(1.5, 4.0)).ceil() as usize
 }
 
 /// The cage of the source's own facets.

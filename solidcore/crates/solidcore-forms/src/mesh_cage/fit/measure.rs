@@ -2,10 +2,10 @@
 
 use solidcore_kernel::{Result, Vec3};
 
-use super::super::{bad, Ask, Deviation, SourceMesh};
+use super::super::{bad, share, Ask, Deviation, SourceMesh};
 use super::net::Refined;
 use super::patches::{evaluate, hinted, Patches};
-use super::targets::{facet_samples, point_samples, ASK_EVERY};
+use super::targets::{facet_samples, point_samples};
 
 /// About how many samples of the mesh are taken inside its facets, and the most of its points.
 const FACET_SAMPLES: f64 = 40_000.0;
@@ -49,29 +49,32 @@ pub(super) fn measure(
     let limits = refined.limits.places(points);
     let patches = Patches::new(refined, &refined.controls.places(points), &limits);
     let mut out = Tally::default();
-    let mut hint = None;
     let vertices = limits.iter().copied().map(Some);
-    for (i, p) in vertices.chain(inside(refined, &patches)).enumerate() {
-        if i % ASK_EVERY == 0 {
-            ask()?;
-        }
-        let hit = p.and_then(|p| hinted(p, hint, |within| source.nearest(p, within)));
-        let hit = hit.ok_or_else(|| bad("the mesh has no nearest point"))?;
-        hint = Some(hit.point);
-        out.add(hit.distance);
+    let all: Vec<Option<Vec3>> = vertices.chain(inside(refined, &patches)).collect();
+    let hits = share::blocks(all.len(), ask, |these| {
+        let mut hint = None;
+        let hit = |p: &Option<Vec3>| {
+            let p = (*p)?;
+            let hit = hinted(p, hint, |within| source.nearest(p, within))?;
+            hint = Some(hit.point);
+            Some(hit.distance)
+        };
+        all.get(these).unwrap_or(&[]).iter().map(hit).collect()
+    })?;
+    for hit in hits {
+        out.add(hit.ok_or_else(|| bad("the mesh has no nearest point"))?);
     }
     let mut back = Tally::default();
-    let mut hint = None;
     let facets = facet_samples(source, FACET_SAMPLES, ask)?;
     let all = point_samples(source, POINT_SAMPLES).chain(facets.iter().map(|s| s.point));
-    for (i, p) in all.enumerate() {
-        if i % ASK_EVERY == 0 {
-            ask()?;
-        }
-        let foot = patches
-            .nearest(p, &mut hint)
-            .ok_or_else(|| bad("the limit surface has no nearest point"))?;
-        back.add(foot.distance);
+    let all: Vec<Vec3> = all.collect();
+    let feet = share::blocks(all.len(), ask, |these| {
+        let mut hint = None;
+        let foot = |&p: &Vec3| Some(patches.nearest(p, &mut hint)?.distance);
+        all.get(these).unwrap_or(&[]).iter().map(foot).collect()
+    })?;
+    for foot in feet {
+        back.add(foot.ok_or_else(|| bad("the limit surface has no nearest point"))?);
     }
     Ok(Deviation {
         mesh_to_surface: back.worst,

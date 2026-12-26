@@ -22,6 +22,9 @@ const SHORT: f64 = 4.0 / 5.0;
 /// The longest a split may leave the halves of an edge, over the edge.
 const SHORTER: f64 = 0.9;
 
+/// The most rounds of splitting edges at the length asked.
+const SPLITTINGS: usize = 8;
+
 /// The least part of a triangle's normal that lies along the way the mesh faces there.
 const FACING: f64 = 0.3;
 
@@ -357,16 +360,18 @@ impl<'a> Net<'a> {
 
     /// Splits the edges longer than asked, the longest first, turning edges between.
     pub(super) fn refine(&mut self, most: usize, ask: Ask<'_>) -> Result<()> {
-        // the stretch from which no edge could be made shorter
-        let mut hopeless = f64::INFINITY;
-        loop {
-            let longest = (0..self.tri.sides())
-                .filter(|&h| self.tri.stands(h))
-                .fold(0.0_f64, |m, h| m.max(self.stretch(h)));
-            if longest <= LONG || !longest.is_finite() {
-                return Ok(());
+        let mut long = (0..self.tri.sides())
+            .filter(|&h| self.tri.stands(h))
+            .map(|h| self.stretch(h))
+            .filter(|stretch| stretch.is_finite())
+            .fold(0.0_f64, f64::max);
+        let mut rounds = 0;
+        // Turning edges can make long ones again, so the rounds at the length asked are counted.
+        while rounds < SPLITTINGS {
+            long = LONG.max(0.6 * long);
+            if long <= LONG {
+                rounds += 1;
             }
-            let long = LONG.max(0.6 * longest.min(hopeless));
             // A split gives sides beside it new numbers, so the new ones are gone through too: a
             // long edge between two others that are split first is not passed over. The edges of
             // points this round makes wait until some have been turned.
@@ -388,15 +393,13 @@ impl<'a> Net<'a> {
                 }
                 h += 1;
             }
-            if self.points.len() == old {
-                if long <= LONG {
-                    return Ok(());
-                }
-                hopeless = long;
-                continue;
+            if self.points.len() > old {
+                self.turn_edges(ask)?;
+            } else if long <= LONG {
+                break;
             }
-            self.turn_edges(ask)?;
         }
+        Ok(())
     }
 
     /// Turns edges whose two facets' corners across from it are together wider than half a turn

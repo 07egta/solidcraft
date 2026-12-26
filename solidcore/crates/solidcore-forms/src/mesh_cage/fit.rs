@@ -17,7 +17,7 @@
 use solidcore_kernel::eval::vec::VecExt;
 use solidcore_kernel::{Result, Vec3};
 
-use super::{bad, Ask, Deviation, SourceMesh};
+use super::{bad, share, Ask, Deviation, SourceMesh};
 use crate::form_limit::ControlCage;
 
 mod measure;
@@ -30,7 +30,7 @@ mod unfold;
 use net::{at, Net, Refined};
 use patches::{evaluate, hinted, Patches};
 use solve::{Between, Fairness, Problem};
-use targets::{facet_samples, unit, FacetSample, Features, Follows, Pull, ASK_EVERY};
+use targets::{facet_samples, unit, FacetSample, Features, Follows, Pull};
 
 pub(super) use unfold::unfolded;
 
@@ -267,22 +267,32 @@ impl<'a> Work<'a> {
         let slide = SLIDE;
         let (areas, normals) = around(&self.refined.net, &limits);
         let whole: f64 = areas.iter().sum();
-        let mut hint = None;
+        let hits = share::blocks(limits.len(), ask, |these| {
+            let mut hint = None;
+            let places = limits.get(these).unwrap_or(&[]).iter();
+            let hit = |&p: &Vec3| {
+                let hit = hinted(p, hint, |within| self.source.nearest(p, within));
+                hint = hit.map(|hit| hit.point).or(hint);
+                hit
+            };
+            places.map(hit).collect()
+        })?;
+        let feet = share::blocks(self.samples.len(), ask, |these| {
+            let mut hint = None;
+            let samples = self.samples.get(these).unwrap_or(&[]).iter();
+            samples
+                .map(|sample| patches.nearest(sample.point, &mut hint))
+                .collect()
+        })?;
         let mut met = Vec::new();
         let mut own = Vec::new();
-        for (i, ((&p, &follows), (&area, &normal))) in limits
-            .iter()
-            .zip(&self.follows)
-            .zip(areas.iter().zip(&normals))
-            .enumerate()
-        {
-            if i % ASK_EVERY == 0 {
-                ask()?;
-            }
-            let Some(hit) = hinted(p, hint, |within| self.source.nearest(p, within)) else {
-                return Err(bad("the mesh has no nearest point"));
-            };
-            hint = Some(hit.point);
+        for (hit, ((&p, &follows), (&area, &normal))) in hits.into_iter().zip(
+            limits
+                .iter()
+                .zip(&self.follows)
+                .zip(areas.iter().zip(&normals)),
+        ) {
+            let hit = hit.ok_or_else(|| bad("the mesh has no nearest point"))?;
             let share = area / whole;
             let facet = self.source.normals.get(hit.facet).copied();
             let facet = facet.unwrap_or(Vec3::ZERO);
@@ -298,14 +308,8 @@ impl<'a> Work<'a> {
         }
         self.draw_curves(&limits, whole, near, &mut own);
         let mut between = Vec::new();
-        let mut hint = None;
-        for (i, sample) in self.samples.iter().enumerate() {
-            if i % ASK_EVERY == 0 {
-                ask()?;
-            }
-            let foot = patches
-                .nearest(sample.point, &mut hint)
-                .ok_or_else(|| bad("the limit surface has no nearest point"))?;
+        for (sample, foot) in self.samples.iter().zip(feet) {
+            let foot = foot.ok_or_else(|| bad("the limit surface has no nearest point"))?;
             let quad = self.refined.net.faces.get(foot.quad as usize);
             let Some(&[a, b, c, d]) = quad.map(Vec::as_slice) else {
                 continue;

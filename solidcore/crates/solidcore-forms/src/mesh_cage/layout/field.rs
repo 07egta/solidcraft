@@ -23,8 +23,12 @@ use super::spacing::Spacing;
 /// nodes is evened out more often, for as many steps as one of `FEW_NODES`.
 const WAY_ROUNDS: usize = 12;
 const SPOT_ROUNDS: usize = 16;
-const FEW_NODES: usize = 8_000;
-const MOST_ROUNDS: usize = 200;
+const FEW_NODES: usize = 2_000;
+const MOST_ROUNDS: usize = 60;
+
+/// A level is even when no direction turns by more than this in a round (radians), or no corner
+/// moves by more of a square.
+const STILL: f64 = 1e-4;
 
 /// The most levels.
 const MAX_LEVELS: usize = 32;
@@ -271,6 +275,7 @@ impl Level {
     fn even_ways(&mut self, rounds: usize) {
         for round in 0..rounds {
             let count = self.points.len();
+            let mut turning = false;
             for k in 0..count {
                 // there and back, so nothing spreads faster one way
                 let i = if round % 2 == 0 { k } else { count - 1 - k };
@@ -298,7 +303,13 @@ impl Level {
                     }
                     total += weight;
                 }
+                // (a quarter of a turn is none)
+                let turn = own.dot(sum).abs().max(normal.cross(own).dot(sum).abs());
+                turning |= turn < 1.0 - 0.5 * STILL * STILL;
                 put(&mut self.ways, i, sum);
+            }
+            if !turning {
+                break;
             }
         }
     }
@@ -322,6 +333,7 @@ impl Level {
     fn even_spots(&mut self, rounds: usize, net: &Net<'_>, spacings: &mut [Spacing]) {
         for round in 0..rounds {
             let count = self.points.len();
+            let mut moving = false;
             for k in 0..count {
                 let i = if round % 2 == 0 { k } else { count - 1 - k };
                 if at(&self.held, i) != Held::Free {
@@ -350,14 +362,21 @@ impl Level {
                     own.corner = sum - normal * normal.dot(sum - point);
                     total += weight;
                 }
-                put(&mut self.spots, i, own.nearest(point));
+                let spot = own.nearest(point);
+                let moved = (spot - at(&self.spots, i)).length();
+                moving |= moved > STILL * at(&self.sizes, i);
+                put(&mut self.spots, i, spot);
             }
-            self.shift_loops(net, spacings);
+            let turned = self.shift_loops(net, spacings);
+            if !moving && !turned {
+                break;
+            }
         }
     }
 
-    /// Turns the points of each loop to where the grids beside it would have them.
-    fn shift_loops(&mut self, net: &Net<'_>, spacings: &mut [Spacing]) {
+    /// Turns the points of each loop to where the grids beside it would have them. Whether there
+    /// are loops.
+    fn shift_loops(&mut self, net: &Net<'_>, spacings: &mut [Spacing]) -> bool {
         let mut wanted = vec![(0.0, 0.0); spacings.len()];
         let mut any = false;
         for i in 0..self.points.len() {
@@ -386,7 +405,7 @@ impl Level {
             }
         }
         if !any {
-            return;
+            return false;
         }
         for ((x, y), spacing) in wanted.into_iter().zip(spacings.iter_mut()) {
             if x != 0.0 || y != 0.0 {
@@ -395,6 +414,7 @@ impl Level {
             }
         }
         self.pin(net, spacings);
+        true
     }
 
     /// Puts the corners of the nodes on curves where the spacing has them.

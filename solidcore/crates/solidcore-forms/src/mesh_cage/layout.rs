@@ -18,7 +18,7 @@
 use solidcore_kernel::math::det;
 use solidcore_kernel::{Result, Vec3};
 
-use super::{bad, creased, Ask, SourceMesh, MAX_CAGE_FACES};
+use super::{bad, creased, share, Ask, SourceMesh, MAX_CAGE_FACES};
 use crate::form_limit::ControlCage;
 
 mod check;
@@ -58,6 +58,9 @@ const WORST_OWN: f64 = 0.1;
 /// and less than on the mean.
 const CURVED: f64 = 0.5;
 const FLAT: f64 = 2.0;
+
+/// The counts of faces laid out at once, over the one asked for.
+const SIZES: [f64; 3] = [1.0, 1.2, 1.4];
 
 /// How many counts of faces are tried, each more than the one before, until the quads are sound.
 const TRIES: usize = 5;
@@ -367,15 +370,19 @@ pub fn lay_out(source: &SourceMesh, faces: usize, ask: Ask<'_>) -> Result<Contro
     let mut best: Option<(f64, ControlCage)> = None;
     let mut count = faces as f64;
     for _ in 0..TRIES {
-        let direct = quads_of(source, &curves, count, TURN, ask)?;
-        // A layout of a quarter of the faces, subdivided once, has fewer points with other than
-        // four quads for its size, and any faces will do for it.
-        let coarse = quads_of(source, &curves, 0.25 * count, 1.6 * TURN, ask)?;
+        // How well a grid fits together changes with its size by chance, so a few sizes are laid
+        // out and the best is taken. A layout of a quarter of the faces, subdivided once, has
+        // fewer points with other than four quads for its size, and any faces will do for it.
+        let made = share::each(2 * SIZES.len(), ask, |i, ask| {
+            let count = count * at(&SIZES, i / 2);
+            if i % 2 == 0 {
+                return Ok(quads_of(source, &curves, count, TURN, ask)?.ok());
+            }
+            let coarse = quads_of(source, &curves, 0.25 * count, 1.6 * TURN, ask)?;
+            refined(coarse, ask).map(Some)
+        })?;
         let mut sound = false;
-        for mut quads in [direct.ok(), Some(refined(coarse, ask)?)]
-            .into_iter()
-            .flatten()
-        {
+        for mut quads in made.into_iter().flatten() {
             quads.compact();
             let (cost, cage) = (quads.cost(faces), cage_of(&quads));
             if right(&cage) {

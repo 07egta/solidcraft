@@ -16,7 +16,7 @@ use super::net::{add, at, Net, Rule};
 use super::patches::hinted;
 
 /// How often a loop over samples asks whether to go on.
-pub(super) const ASK_EVERY: usize = 1 << 12;
+const ASK_EVERY: usize = 1 << 12;
 
 /// The cosine of the turn at which a crease of the mesh has a corner: 30 degrees.
 const CORNER_COSINE: f64 = 0.866_025_403_784_438_6;

@@ -23,6 +23,7 @@ use crate::form_limit::ControlCage;
 mod measure;
 mod net;
 mod patches;
+mod sheets;
 mod solve;
 mod targets;
 mod unfold;
@@ -32,6 +33,7 @@ use patches::{evaluate, hinted, Patches};
 use solve::{Between, Fairness, Problem};
 use targets::{facet_samples, unit, FacetSample, Features, Follows, Pull};
 
+pub use sheets::{count, sheets, Sheet};
 pub(super) use unfold::unfolded;
 
 /// The most sides the faces of a cage have together: twice what a cage of quads of
@@ -47,6 +49,9 @@ const FARTHEST: f64 = 10.0;
 /// The samples of the mesh drawn to the surface: a face's share, and the least together.
 const SAMPLES_A_FACE: f64 = 24.0;
 const LEAST_SAMPLES: f64 = 10_000.0;
+
+/// The part of the tolerance that is near enough: the rounds end there.
+const ENOUGH: f64 = 0.3;
 
 /// The most rounds, and how many of them may pass without the largest distance falling by a
 /// hundredth.
@@ -81,7 +86,7 @@ const START_STEPS: usize = 5;
 /// The faces, creases and sharp vertices stay. The cage's points should be near the mesh, on the
 /// side of a thin wall they belong to: the first round starts from the surface through them
 /// where that is nearer than the cage's own. The rounds end when the largest distance stops
-/// falling, or is a tenth of the `tolerance`; the best round's cage is returned.
+/// falling, or is a third of the `tolerance`; the best round's cage is returned.
 ///
 /// # Errors
 /// `InvalidInput` for a cage the subdivision rules do not take ([`ControlCage::links`],
@@ -106,12 +111,20 @@ pub fn fit(
     // the rules' own checks of the cage: its fans, its winding and its creases
     cage.step(&cage.links()?)?;
     let net = Net::of(&cage)?;
-    let levels = if sides * 16 <= FINE_QUADS { 3 } else { 2 };
-    let refined = Refined::new(&net, levels, ask)?;
+    let refined = Refined::new(&net, levels(sides), ask)?;
     let work = Work::new(source, &cage, &net, &refined, ask)?;
     cage.points = work.rounds(&cage.points, tolerance, ask)?;
     let deviation = measure::measure(source, &refined, &cage.points, ask)?;
     Ok((cage, deviation))
+}
+
+/// How often a cage whose faces have `sides` sides together is refined.
+const fn levels(sides: usize) -> usize {
+    if sides * 16 <= FINE_QUADS {
+        3
+    } else {
+        2
+    }
 }
 
 /// How far the limit surface of `cage`, its points where they are, and `source` are apart, as
@@ -144,6 +157,10 @@ struct Work<'a> {
 struct Drawn {
     own: Vec<Pull>,
     between: Vec<Between>,
+    /// The facet each sample of the surface was nearest to.
+    hits: Vec<usize>,
+    /// The quad each sample of the mesh was nearest to, and where on it.
+    feet: Vec<(u32, [f64; 2])>,
     /// The largest distance of a sample.
     worst: f64,
     /// The mean of their squares.
@@ -194,7 +211,7 @@ impl<'a> Work<'a> {
         let through = self.through(&own);
         let (mut points, mut drawn) = (own, None);
         for start in [points.clone(), through] {
-            let met = self.draw(&start, ask)?;
+            let met = self.draw(&start, drawn.as_ref(), ask)?;
             if drawn
                 .as_ref()
                 .is_none_or(|held: &Drawn| met.mean < held.mean)
@@ -209,7 +226,7 @@ impl<'a> Work<'a> {
         let mut fair = FAIR_FIRST;
         let mut stale = 0;
         for _ in 0..MOST_ROUNDS {
-            if best.1 <= 0.1 * tolerance || stale >= STALE_ROUNDS {
+            if best.1 <= ENOUGH * tolerance || stale >= STALE_ROUNDS {
                 break;
             }
             let problem = Problem {
@@ -227,7 +244,7 @@ impl<'a> Work<'a> {
             if points.iter().any(|p| !p.is_finite()) {
                 break;
             }
-            drawn = self.draw(&points, ask)?;
+            drawn = self.draw(&points, Some(&drawn), ask)?;
             stale = if drawn.worst < 0.99 * best.1 {
                 0
             } else {
@@ -257,8 +274,9 @@ impl<'a> Work<'a> {
         points
     }
 
-    /// Finds what draws each sample when the control points are at `points`.
-    fn draw(&self, points: &[Vec3], ask: Ask<'_>) -> Result<Drawn> {
+    /// Finds what draws each sample when the control points are at `points`. What drew them
+    /// `before` is looked at first, which finds the same sooner.
+    fn draw(&self, points: &[Vec3], before: Option<&Drawn>, ask: Ask<'_>) -> Result<Drawn> {
         ask()?;
         let controls = self.refined.controls.places(points);
         let limits = self.refined.limits.places(points);
@@ -269,30 +287,40 @@ impl<'a> Work<'a> {
         let whole: f64 = areas.iter().sum();
         let hits = share::blocks(limits.len(), ask, |these| {
             let mut hint = None;
-            let places = limits.get(these).unwrap_or(&[]).iter();
-            let hit = |&p: &Vec3| {
+            let hit = |i: usize| {
+                let p = at(&limits, i as u32);
+                if let Some(&facet) = before.and_then(|b| b.hits.get(i)) {
+                    hint = Some(self.source.settle(facet, p).point);
+                }
                 let hit = hinted(p, hint, |within| self.source.nearest(p, within));
                 hint = hit.map(|hit| hit.point).or(hint);
                 hit
             };
-            places.map(hit).collect()
+            these.map(hit).collect()
         })?;
         let feet = share::blocks(self.samples.len(), ask, |these| {
             let mut hint = None;
-            let samples = self.samples.get(these).unwrap_or(&[]).iter();
-            samples
-                .map(|sample| patches.nearest(sample.point, &mut hint))
-                .collect()
+            let foot = |i: usize| {
+                if let Some(&(quad, uv)) = before.and_then(|b| b.feet.get(i)) {
+                    hint = patches.flat(quad, uv).or(hint);
+                }
+                patches.nearest(self.samples.get(i)?.point, &mut hint)
+            };
+            these.map(foot).collect()
         })?;
         let mut met = Vec::new();
         let mut own = Vec::new();
-        for (hit, ((&p, &follows), (&area, &normal))) in hits.into_iter().zip(
+        let on_mesh = hits;
+        let mut hits = Vec::new();
+        let mut on_surface = Vec::new();
+        for (hit, ((&p, &follows), (&area, &normal))) in on_mesh.into_iter().zip(
             limits
                 .iter()
                 .zip(&self.follows)
                 .zip(areas.iter().zip(&normals)),
         ) {
             let hit = hit.ok_or_else(|| bad("the mesh has no nearest point"))?;
+            hits.push(hit.facet);
             let share = area / whole;
             let facet = self.source.normals.get(hit.facet).copied();
             let facet = facet.unwrap_or(Vec3::ZERO);
@@ -310,6 +338,7 @@ impl<'a> Work<'a> {
         let mut between = Vec::new();
         for (sample, foot) in self.samples.iter().zip(feet) {
             let foot = foot.ok_or_else(|| bad("the limit surface has no nearest point"))?;
+            on_surface.push((foot.quad, foot.uv));
             let quad = self.refined.net.faces.get(foot.quad as usize);
             let Some(&[a, b, c, d]) = quad.map(Vec::as_slice) else {
                 continue;
@@ -348,6 +377,8 @@ impl<'a> Work<'a> {
         });
         let pulls = pulls.chain(between.iter_mut().map(|among| (&mut among.pull, true)));
         let mut drawn = Drawn {
+            hits,
+            feet: on_surface,
             worst: 0.0,
             mean: 0.0,
             own: Vec::new(),

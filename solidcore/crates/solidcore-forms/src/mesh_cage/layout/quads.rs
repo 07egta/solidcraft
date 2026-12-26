@@ -20,6 +20,9 @@ use super::tri::{next, prev, NONE};
 /// The most rounds of changes to which points the quads join.
 const TIDY_ROUNDS: usize = 12;
 
+/// What a count of quads twice as far off as need be costs, in folded quads.
+const FAR_OFF: f64 = 4.0;
+
 /// The least that a quad's flattest corner may be after a change, unless it was less before: the
 /// sine of its angle, seen the way the mesh faces.
 const SOUND: f64 = 0.2;
@@ -33,7 +36,7 @@ const MOST_AROUND: usize = 12;
 /// An edge by its ends, the smaller first.
 type Ends = [usize; 2];
 
-const fn ends(a: usize, b: usize) -> Ends {
+pub(super) const fn ends(a: usize, b: usize) -> Ends {
     if a < b {
         [a, b]
     } else {
@@ -41,13 +44,38 @@ const fn ends(a: usize, b: usize) -> Ends {
     }
 }
 
+/// A quad to be closed: the corner that goes, the one across that it goes onto, and where that
+/// is then.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Closing {
+    face: usize,
+    from: usize,
+    to: usize,
+    point: Vec3,
+    place: Place,
+}
+
+/// A closed quad and the ones around it as they were.
+#[derive(Clone, Debug)]
+pub(super) struct Undo {
+    faces: Vec<(usize, [usize; 4])>,
+    to: usize,
+    point: Vec3,
+    place: Place,
+}
+
+/// The corners of a quad from each of them on.
+pub(super) fn turns_of([a, b, c, d]: [usize; 4]) -> [[usize; 4]; 4] {
+    [[a, b, c, d], [c, d, a, b], [b, c, d, a], [d, a, b, c]]
+}
+
 /// How good a change is: how much more regular it makes the points, and the soundness of the
 /// quads it touches before and after.
 #[derive(Clone, Copy, Debug)]
-struct Gain {
-    regular: i64,
-    before: f64,
-    after: f64,
+pub(super) struct Gain {
+    pub(super) regular: i64,
+    pub(super) before: f64,
+    pub(super) after: f64,
 }
 
 impl Gain {
@@ -86,6 +114,9 @@ pub(super) struct Quads<'a> {
     /// How many quads the angle at each corner of the source asks for, by its point here and
     /// the patch.
     asked: BTreeMap<(usize, usize), usize>,
+    /// Whether [`Self::even_out`] keeps the quads that follow the source on it: large ones could
+    /// slide off the end of a leg.
+    pub(super) strict: bool,
 }
 
 /// The corners of a quad in turn: each with the one before and the one after it.
@@ -94,7 +125,7 @@ fn turns([a, b, c, d]: [usize; 4]) -> [[usize; 3]; 4] {
 }
 
 /// The edges of a quad.
-fn edges([a, b, c, d]: [usize; 4]) -> [Ends; 4] {
+pub(super) fn edges([a, b, c, d]: [usize; 4]) -> [Ends; 4] {
     [ends(a, b), ends(b, c), ends(c, d), ends(d, a)]
 }
 
@@ -110,6 +141,7 @@ impl<'a> Quads<'a> {
             sharp: BTreeMap::new(),
             around: Vec::new(),
             asked: BTreeMap::new(),
+            strict: false,
         }
     }
 
@@ -215,6 +247,7 @@ impl<'a> Quads<'a> {
             sharp: BTreeMap::new(),
             around: Vec::new(),
             asked: BTreeMap::new(),
+            strict: self.strict,
         };
         let mut middles: BTreeMap<Ends, usize> = BTreeMap::new();
         for f in 0..self.faces.len() {
@@ -291,7 +324,7 @@ impl<'a> Quads<'a> {
     }
 
     /// The point of `patch` nearest `there`, on walks from the points `from`.
-    fn settled(&self, from: &[usize], patch: usize, there: Vec3) -> (Vec3, Place) {
+    pub(super) fn settled(&self, from: &[usize], patch: usize, there: Vec3) -> (Vec3, Place) {
         let near = from
             .iter()
             .filter_map(|&p| self.facet_in(p, patch))
@@ -341,33 +374,33 @@ impl<'a> Quads<'a> {
         }
     }
 
-    fn point(&self, p: usize) -> Vec3 {
+    pub(super) fn point(&self, p: usize) -> Vec3 {
         at(&self.points, p)
     }
 
-    fn place(&self, p: usize) -> Place {
+    pub(super) fn place(&self, p: usize) -> Place {
         at(&self.places, p)
     }
 
-    fn face(&self, f: usize) -> [usize; 4] {
+    pub(super) fn face(&self, f: usize) -> [usize; 4] {
         at(&self.faces, f)
     }
 
-    fn around(&self, p: usize) -> &[usize] {
+    pub(super) fn around(&self, p: usize) -> &[usize] {
         self.around.get(p).map_or(&[], Vec::as_slice)
     }
 
-    fn alive(&self, f: usize) -> bool {
+    pub(super) fn alive(&self, f: usize) -> bool {
         let [a, _, c, _] = self.face(f);
         a != c
     }
 
-    fn free(&self, p: usize) -> bool {
+    pub(super) fn free(&self, p: usize) -> bool {
         matches!(self.place(p), Place::Facet(_))
     }
 
     /// The one or two quads beside an edge.
-    fn beside(&self, a: usize, b: usize) -> impl Iterator<Item = usize> + '_ {
+    pub(super) fn beside(&self, a: usize, b: usize) -> impl Iterator<Item = usize> + '_ {
         let around = self.around(a).iter().copied();
         around.filter(move |&f| edges(self.face(f)).contains(&ends(a, b)))
     }
@@ -454,7 +487,7 @@ impl<'a> Quads<'a> {
     }
 
     /// Replaces the quads `gone` with `faces`, of the same patch.
-    fn replace(&mut self, gone: &[usize], faces: &[[usize; 4]]) {
+    pub(super) fn replace(&mut self, gone: &[usize], faces: &[[usize; 4]]) {
         for (i, &f) in gone.iter().enumerate() {
             for p in self.face(f) {
                 if let Some(list) = self.around.get_mut(p) {
@@ -475,14 +508,14 @@ impl<'a> Quads<'a> {
     }
 
     /// Whether `face` has the corners of another quad than those `but`.
-    fn doubled(&self, face: [usize; 4], but: &[usize]) -> bool {
+    pub(super) fn doubled(&self, face: [usize; 4], but: &[usize]) -> bool {
         self.around(face[0])
             .iter()
             .any(|f| !but.contains(f) && face.iter().all(|p| self.face(*f).contains(p)))
     }
 
     /// Drops `p`, inside a patch with only two quads around it, and makes them one.
-    fn drop_doublet(&mut self, p: usize) -> bool {
+    pub(super) fn drop_doublet(&mut self, p: usize) -> bool {
         let &[f, g] = self.around(p) else {
             return false;
         };
@@ -540,50 +573,99 @@ impl<'a> Quads<'a> {
     /// Closes quad `f` by moving one of two corners across from each other onto the other, if
     /// that makes the quads around it better.
     fn close(&mut self, f: usize) -> bool {
-        let patch = at(&self.patches, f);
-        let [a, b, c, d] = self.face(f);
-        let mut best: Option<(Gain, [usize; 4], Vec3, Place)> = None;
-        for corners in [[a, b, c, d], [c, d, a, b], [b, c, d, a], [d, a, b, c]] {
-            let [from, side, to, other] = corners;
-            if !self.can_close(f, corners) {
+        let mut best: Option<(Gain, Closing)> = None;
+        for corners in turns_of(self.face(f)) {
+            let Some((gain, closing)) = self.closing(f, corners) else {
                 continue;
-            }
-            let more = self.around(from).len() as i64 - 2;
-            let before = [from, side, to, other].map(|p| self.excess(p, patch, 0));
-            let after = [
-                self.excess(to, patch, more),
-                self.excess(side, patch, -1),
-                self.excess(other, patch, -1),
-            ];
-            let (point, place) = match self.place(to) {
-                Place::Facet(facet) => {
-                    let middle = (self.point(from) + self.point(to)) * 0.5;
-                    let near = self.source.settle(facet, middle);
-                    (near.point, Place::Facet(near.facet))
-                }
-                held => (self.point(to), held),
             };
-            let [was, is] = self.closed_sound(f, from, to, point);
-            let gain = Gain {
-                regular: before.iter().sum::<i64>() - after.iter().sum::<i64>(),
-                before: was,
-                after: is,
-            };
-            if gain.worth() && gain.beats(best.map(|(gain, ..)| gain)) {
-                best = Some((gain, corners, point, place));
+            if gain.worth() && gain.beats(best.as_ref().map(|&(gain, _)| gain)) {
+                best = Some((gain, closing));
             }
         }
-        let Some((_, [from, _, to, _], point, place)) = best else {
+        let Some((_, closing)) = best else {
             return false;
         };
-        self.replace(&[f], &[]);
-        for g in self.around(from).to_vec() {
-            let face = self.face(g).map(|p| if p == from { to } else { p });
-            self.replace(&[g], &[face]);
+        self.shut(&closing);
+        true
+    }
+
+    /// What it is to close quad `f`, its corners from the one that moves on `corners`, and what
+    /// is won by it; `None` where it cannot be.
+    pub(super) fn closing(&self, f: usize, corners: [usize; 4]) -> Option<(Gain, Closing)> {
+        let patch = at(&self.patches, f);
+        let [from, side, to, other] = corners;
+        if !self.can_close(f, corners) {
+            return None;
         }
+        let more = self.around(from).len() as i64 - 2;
+        let before = corners.map(|p| self.excess(p, patch, 0));
+        let after = [
+            self.excess(to, patch, more),
+            self.excess(side, patch, -1),
+            self.excess(other, patch, -1),
+        ];
+        let (point, place) = match self.place(to) {
+            Place::Facet(facet) => {
+                let middle = (self.point(from) + self.point(to)) * 0.5;
+                let near = self.source.settle(facet, middle);
+                (near.point, Place::Facet(near.facet))
+            }
+            held => (self.point(to), held),
+        };
+        let [was, is] = self.closed_sound(f, from, to, point);
+        let gain = Gain {
+            regular: before.iter().sum::<i64>() - after.iter().sum::<i64>(),
+            before: was,
+            after: is,
+        };
+        let closing = Closing {
+            face: f,
+            from,
+            to,
+            point,
+            place,
+        };
+        Some((gain, closing))
+    }
+
+    /// Closes a quad; what it was is returned, for [`Self::open`].
+    pub(super) fn shut(&mut self, closing: &Closing) -> Undo {
+        let &Closing {
+            face,
+            from,
+            to,
+            point,
+            place,
+        } = closing;
+        let mut faces = vec![(face, self.face(face))];
+        self.replace(&[face], &[]);
+        for g in self.around(from).to_vec() {
+            let face = self.face(g);
+            faces.push((g, face));
+            self.replace(&[g], &[face.map(|p| if p == from { to } else { p })]);
+        }
+        let undo = Undo {
+            faces,
+            to,
+            point: self.point(to),
+            place: self.place(to),
+        };
         put(&mut self.points, to, point);
         put(&mut self.places, to, place);
-        true
+        undo
+    }
+
+    /// Undoes the last [`Self::shut`].
+    pub(super) fn open(&mut self, undo: Undo) {
+        for (f, face) in undo.faces {
+            self.replace(&[f], &[face]);
+        }
+        put(&mut self.points, undo.to, undo.point);
+        put(&mut self.places, undo.to, undo.place);
+    }
+
+    pub(super) fn patch(&self, f: usize) -> usize {
+        at(&self.patches, f)
     }
 
     /// The least soundness of the quads around `from` and `to`, `f` among them, and of those
@@ -686,7 +768,7 @@ impl<'a> Quads<'a> {
 
     /// Turns the edge from `a` to `b` one corner on around its two quads, one way or the other,
     /// if that makes them better.
-    fn turn(&mut self, a: usize, b: usize) -> bool {
+    pub(super) fn turn(&mut self, a: usize, b: usize) -> bool {
         let Some([f, g]) = self.across(a, b) else {
             return false;
         };
@@ -707,7 +789,7 @@ impl<'a> Quads<'a> {
 
     /// Drops two joined points inside a patch with three quads around each, and fills the ring
     /// around them with two quads in place of four, if that makes them better.
-    fn drop_pair(&mut self, u: usize, v: usize) -> bool {
+    pub(super) fn drop_pair(&mut self, u: usize, v: usize) -> bool {
         if [u, v]
             .iter()
             .any(|&p| !self.free(p) || self.around(p).len() != 3)
@@ -821,6 +903,11 @@ impl<'a> Quads<'a> {
                     }
                 })
                 .collect();
+            let followed: Vec<bool> = if self.strict {
+                (0..self.faces.len()).map(|f| self.follows(f)).collect()
+            } else {
+                Vec::new()
+            };
             for p in 0..self.points.len() {
                 let Place::Facet(facet) = self.place(p) else {
                     continue;
@@ -844,6 +931,11 @@ impl<'a> Quads<'a> {
                 if after >= SOUND || after >= self.sound_around(p, own) {
                     put(&mut self.points, p, near.point);
                     put(&mut self.places, p, Place::Facet(near.facet));
+                    let lost = |&f: &usize| at(&followed, f) && !self.follows(f);
+                    if self.around(p).iter().any(lost) {
+                        put(&mut self.points, p, own);
+                        put(&mut self.places, p, Place::Facet(facet));
+                    }
                 }
             }
         }
@@ -889,7 +981,7 @@ impl<'a> Quads<'a> {
             .count();
         let off = (count / asked.max(1) as f64).max(asked as f64 / count);
         // (within a factor of 1.5 every count will do)
-        let off = (off - 1.5).max(0.0);
+        let off = FAR_OFF * (off - 1.5).max(0.0);
         odd as f64 / count + (skew / count).sqrt() + self.unsound() as f64 + off
     }
 

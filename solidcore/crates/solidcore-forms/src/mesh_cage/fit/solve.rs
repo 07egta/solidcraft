@@ -16,8 +16,9 @@ use super::targets::{Form, Pull};
 /// The most steps of conjugate gradients.
 const MOST_STEPS: usize = 200;
 
-/// The residual, against the first one, at which the solve ends.
-const RESIDUAL: f64 = 1e-5;
+/// The residual, against the first one, at which the solve ends: the pulls are found anew after
+/// each solve, so what is left is made up for then.
+const RESIDUAL: f64 = 1e-4;
 
 /// The pull on a point of the surface among four samples.
 #[derive(Clone, Copy, Debug)]

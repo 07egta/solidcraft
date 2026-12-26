@@ -16,9 +16,10 @@
 //! Upstream: none.
 
 use solidcore_kernel::math::det;
-use solidcore_kernel::{Result, Vec3};
+use solidcore_kernel::{Result, SolidError, Vec3};
 
-use super::{bad, creased, share, Ask, SourceMesh, MAX_CAGE_FACES};
+use super::source::Marked;
+use super::{bad, creased, fit, share, Ask, SourceMesh, MAX_CAGE_FACES};
 use crate::form_limit::ControlCage;
 
 mod check;
@@ -29,6 +30,7 @@ mod list;
 mod net;
 mod pair;
 mod quads;
+mod simple;
 mod spacing;
 mod tri;
 
@@ -62,8 +64,28 @@ const FLAT: f64 = 2.0;
 /// The counts of faces laid out at once, over the one asked for.
 const SIZES: [f64; 3] = [1.0, 1.2, 1.4];
 
+/// How often a net is coarsened to more and more even triangles until it is small enough.
+const COARSENINGS: usize = 5;
+
 /// How many counts of faces are tried, each more than the one before, until the quads are sound.
 const TRIES: usize = 5;
+
+/// One face in this many may be folded or nearly in a layout that is good enough: the fit makes
+/// those flat, and more faces everywhere for a few would show more.
+const FOLDED: usize = 120;
+
+/// More folded faces than this that more faces hardly lessen are the mesh's own, as at the root of
+/// an ear: no more counts are tried.
+const STUCK: usize = 5;
+
+/// The faces that follow the thin and the turned parts of most meshes, to be made fewer.
+const ENOUGH_TO_FOLLOW: usize = 900;
+
+/// The facets of a mesh large quads are laid out over: one of more is made coarser first.
+const ENOUGH_FACETS: usize = 6_000;
+
+/// Rounds of evening out after quads are divided.
+const EVENED: usize = 12;
 
 /// The fewest and the most faces [`first_faces`] answers.
 const FEWEST_FIRST: usize = 24;
@@ -338,16 +360,20 @@ fn cage_of(quads: &Quads<'_>) -> ControlCage {
     }
 }
 
-/// The cage whose quads are pairs of the source's own triangles, where they pair into good ones:
+/// The quads that are pairs of the source's own triangles, where they pair into good ones:
 /// a model of quads that was cut into triangles comes back as it was.
-fn own_quads(source: &SourceMesh, curves: &Curves, ask: Ask<'_>) -> Result<Option<ControlCage>> {
+fn own_quads<'a>(
+    source: &'a SourceMesh,
+    curves: &'a Curves,
+    ask: Ask<'_>,
+) -> Result<Option<Quads<'a>>> {
     let net = Net::of(source, curves, 1.0);
     let pairing = Pairing::most(&net, ask)?;
     if pairing.worst(&net) < WORST_OWN {
         return Ok(None);
     }
     let quads = Quads::of_pairs(&net, &pairing);
-    Ok(quads.filter(Quads::regular).map(|quads| cage_of(&quads)))
+    Ok(quads.filter(Quads::regular))
 }
 
 /// A cage of about `faces` faces over `source`, its points on the mesh.
@@ -355,19 +381,82 @@ fn own_quads(source: &SourceMesh, curves: &Curves, ask: Ask<'_>) -> Result<Optio
 /// # Errors
 /// `ask`'s, and those of the layout.
 pub fn lay_out(source: &SourceMesh, faces: usize, ask: Ask<'_>) -> Result<ControlCage> {
-    ask()?;
     let curves = Curves::of(source);
+    laid(source, &curves, faces, ask).map(|(cage, ..)| cage)
+}
+
+/// Cages over `source` whose quads are those of one of as few large ones as follow its shape,
+/// about `target`, each divided evenly: in 4, 16 and so on, the first with about `faces` or more.
+/// Each is given to `take`, with how often its large quads were divided, until that answers that it
+/// is enough or the next would have too many faces.
+///
+/// # Errors
+/// `take`'s and [`lay_out`]'s.
+pub fn divided(
+    source: &SourceMesh,
+    target: usize,
+    faces: usize,
+    take: &mut dyn FnMut(ControlCage, usize) -> Result<bool>,
+    ask: Ask<'_>,
+) -> Result<()> {
+    let fewer = if source.facets.len() > ENOUGH_FACETS + ENOUGH_FACETS / 2 {
+        coarser(source, ENOUGH_FACETS, ask)?
+    } else {
+        None
+    };
+    let source = fewer.as_ref().unwrap_or(source);
+    let curves = Curves::of(source);
+    let (cage, mut quads, own) = laid(source, &curves, faces.max(ENOUGH_TO_FOLLOW), ask)?;
+    // (a model of quads is laid out well as it is)
+    let few = own && fit::count(&cage, ask)? <= 2 * target;
+    if few && take(cage, 0)? {
+        return Ok(());
+    }
+    if !few {
+        quads.simplify(target, ask)?;
+        quads.compact();
+    }
+    let mut steps = 0;
+    while 4 * quads.faces.len() <= MAX_CAGE_FACES {
+        steps += 1;
+        quads = quads.refined();
+        quads.even_out(EVENED, ask)?;
+        if 2 * quads.faces.len() < faces && 4 * quads.faces.len() <= MAX_CAGE_FACES {
+            continue;
+        }
+        if take(cage_of(&quads), steps)? {
+            return Ok(());
+        }
+    }
+    if steps == 0 && !few {
+        take(cage_of(&quads), 0)?;
+    }
+    Ok(())
+}
+
+/// What [`lay_out`] makes, with its quads, and whether they are the mesh's own.
+fn laid<'a>(
+    source: &'a SourceMesh,
+    curves: &'a Curves,
+    faces: usize,
+    ask: Ask<'_>,
+) -> Result<(ControlCage, Quads<'a>, bool)> {
+    ask()?;
     let facets = source.facets.iter().map(|f| f.iter().copied());
     let asked = check::shapes(source.points.len(), facets)
         .ok_or_else(|| bad("the mesh is not a surface"))?;
     let right =
         |cage: &ControlCage| cage.faces.len() <= MAX_CAGE_FACES && check::is_right(cage, &asked);
     if source.facets.len() <= faces.saturating_mul(2).saturating_add(faces / 5) {
-        if let Some(cage) = own_quads(source, &curves, ask)?.filter(right) {
-            return Ok(cage);
+        if let Some(quads) = own_quads(source, curves, ask)? {
+            let cage = cage_of(&quads);
+            if right(&cage) {
+                return Ok((cage, quads, true));
+            }
         }
     }
-    let mut best: Option<(f64, ControlCage)> = None;
+    let mut best: Option<(f64, usize, ControlCage, Quads<'a>)> = None;
+    let mut before = usize::MAX;
     let mut count = faces as f64;
     for _ in 0..TRIES {
         // How well a grid fits together changes with its size by chance, so a few sizes are laid
@@ -376,29 +465,32 @@ pub fn lay_out(source: &SourceMesh, faces: usize, ask: Ask<'_>) -> Result<Contro
         let made = share::each(2 * SIZES.len(), ask, |i, ask| {
             let count = count * at(&SIZES, i / 2);
             if i % 2 == 0 {
-                return Ok(quads_of(source, &curves, count, TURN, ask)?.ok());
+                return Ok(quads_of(source, curves, count, TURN, ask)?.ok());
             }
-            let coarse = quads_of(source, &curves, 0.25 * count, 1.6 * TURN, ask)?;
+            let coarse = quads_of(source, curves, 0.25 * count, 1.6 * TURN, ask)?;
             refined(coarse, ask).map(Some)
         })?;
-        let mut sound = false;
         for mut quads in made.into_iter().flatten() {
             quads.compact();
             let (cost, cage) = (quads.cost(faces), cage_of(&quads));
-            if right(&cage) {
-                sound = sound || quads.unsound() == 0;
-                if best.as_ref().is_none_or(|&(held, _)| cost < held) {
-                    best = Some((cost, cage));
-                }
+            if right(&cage) && best.as_ref().is_none_or(|(held, ..)| cost < *held) {
+                best = Some((cost, quads.unsound(), cage, quads));
             }
         }
-        // Too few faces cannot follow every tube and corner of the mesh: then more are tried.
-        if sound || count >= MAX_CAGE_FACES as f64 {
+        // Too few faces cannot follow every tube and corner of the mesh: then more are tried, but
+        // where many stay folded whatever the count, more would only be more to look at.
+        let folded = best.as_ref().map_or(usize::MAX, |&(_, folded, ..)| folded);
+        let few = best
+            .as_ref()
+            .is_some_and(|(_, folded, cage, _)| folded * FOLDED <= cage.faces.len());
+        let stuck = folded > before / 2 && folded < usize::MAX && folded > STUCK;
+        if few || stuck || count >= MAX_CAGE_FACES as f64 {
             break;
         }
+        before = folded;
         count = (1.6 * count).min(MAX_CAGE_FACES as f64);
     }
-    best.map(|(_, cage)| cage)
+    best.map(|(.., cage, quads)| (cage, quads, false))
         .ok_or_else(|| bad("the mesh has too many parts, holes or creases for a cage"))
 }
 
@@ -413,10 +505,22 @@ pub(super) fn coarse(
     ask: Ask<'_>,
 ) -> Result<(Vec<Vec3>, Vec<[usize; 3]>)> {
     let curves = Curves::of(source);
+    let net = fewer_facets(source, &curves, most, ask)?;
+    let facets = net.tri.facets().map(|f| net.tri.corners(f)).collect();
+    Ok((net.points, facets))
+}
+
+/// The facets of `source` with the short edges joined until there are about `most`.
+fn fewer_facets<'a>(
+    source: &'a SourceMesh,
+    curves: &'a Curves,
+    most: usize,
+    ask: Ask<'_>,
+) -> Result<Net<'a>> {
     // an even triangle of side s has an area of about 0.43 s²
     let mut size = (source.area / (0.43 * most as f64)).sqrt();
-    let mut net = Net::of(source, &curves, size);
-    for _ in 0..TRIES {
+    let mut net = Net::of(source, curves, size);
+    for _ in 0..COARSENINGS {
         net.coarsen(ask)?;
         if net.tri.facets().count() <= most {
             break;
@@ -424,8 +528,38 @@ pub(super) fn coarse(
         size *= 1.5;
         net.sizes = vec![size; net.points.len()];
     }
-    let facets = net.tri.facets().map(|f| net.tri.corners(f)).collect();
-    Ok((net.points, facets))
+    Ok(net)
+}
+
+/// `source` with no more than about `most` facets and the same creases and corners; `None` where
+/// that is not a surface of the same shape.
+fn coarser(source: &SourceMesh, most: usize, ask: Ask<'_>) -> Result<Option<SourceMesh>> {
+    let curves = Curves::of(source);
+    let net = fewer_facets(source, &curves, most, ask)?;
+    let from = |h: usize| net.point(net.tri.from(h));
+    let sharp = (0..net.tri.sides()).filter(|&h| net.tri.alive(h) && net.span(h).is_some());
+    let corners = (0..net.points.len()).filter(|&p| matches!(net.place(p), Place::Corner(_)));
+    let marked = Marked::new(
+        sharp.map(|h| [from(h), net.point(net.tri.to(h))]),
+        corners.map(|p| net.point(p)),
+        source.corner_angle,
+    );
+    let positions: Vec<[f64; 3]> = net.points.iter().map(|p| p.to_array()).collect();
+    let facets: Vec<[u32; 3]> = net
+        .tri
+        .facets()
+        // (fewer points than the source has)
+        .map(|f| net.tri.corners(f).map(|p| p as u32))
+        .collect();
+    let made = match SourceMesh::with_marked(&positions, &facets, &marked, ask) {
+        Err(SolidError::InvalidInput { .. }) => return Ok(None),
+        made => made?,
+    };
+    let shape = |s: &SourceMesh| {
+        let facets = s.facets.iter().map(|f| f.iter().copied());
+        check::shapes(s.points.len(), facets)
+    };
+    Ok((shape(&made) == shape(source)).then_some(made))
 }
 
 /// The quads of a grid of about `count` squares over `source`, or the net they were to be paired

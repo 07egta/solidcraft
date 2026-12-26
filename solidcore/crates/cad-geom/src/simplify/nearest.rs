@@ -170,7 +170,9 @@ impl Bvh {
 
     /// Calls `item` with every item in a leaf whose box, and every box above it, `enter` accepts.
     pub(super) fn visit(&self, mut enter: impl FnMut(&Aabb3) -> bool, mut item: impl FnMut(u32)) {
-        let mut stack = vec![0usize];
+        // (each level leaves one node waiting: room for all of a tree of 2^32 items)
+        let mut stack = Vec::with_capacity(40);
+        stack.push(0usize);
         while let Some(n) = stack.pop() {
             let Some(node) = self.nodes.get(n) else {
                 continue;

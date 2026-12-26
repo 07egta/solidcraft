@@ -31,6 +31,7 @@ mod share;
 pub mod source;
 mod tidy;
 
+pub use fit::Sheet;
 pub use source::SourceMesh;
 pub use tidy::Tidied;
 
@@ -65,6 +66,9 @@ pub struct Options {
     /// The cage is the mesh's own facets, its limit surface flat faces: for a mesh whose smooth
     /// patches make no body.
     pub flat: bool,
+    /// The limit surface is wanted as few large sheets ([`MeshCage::sheets`]): the cage is then
+    /// one of large quads divided evenly, and [`Self::faces`] about how many sheets there are.
+    pub sheets: bool,
 }
 
 /// How far a cage's limit surface and its mesh are apart, model units, at the samples measured.
@@ -104,6 +108,8 @@ pub struct MeshCage {
     /// The small damage of the mesh that was put right first. The deviation is that from the mesh
     /// so tidied.
     pub tidied: Tidied,
+    /// Its limit surface as B-spline sheets, if asked for ([`Options::sheets`]) and not flat.
+    pub sheets: Vec<Sheet>,
 }
 
 /// The cage of `positions` and `triangles` (each three indices of `positions`) made to
@@ -127,10 +133,17 @@ pub fn cage_of_mesh(
     if options.flat {
         return flat_cage(&source, options, tidied, ask);
     }
+    if options.sheets {
+        if let Some(made) = large(&source, options, tidied, ask)? {
+            return Ok(made);
+        }
+    }
     let mut faces = options
         .faces
         .unwrap_or_else(|| layout::first_faces(&source, options.tolerance))
         .clamp(MIN_CAGE_FACES, MAX_CAGE_FACES);
+    // patches smaller than a quad of the mesh's own would follow its facets, not its shape
+    let most = (source.facets.len() / 2).clamp(FEW_FACES, MAX_CAGE_FACES);
     let mut best: Option<MeshCage> = None;
     let mut rounds = 0;
     loop {
@@ -159,11 +172,12 @@ pub fn cage_of_mesh(
                 rounds,
                 flat: false,
                 tidied,
+                sheets: Vec::new(),
             });
         }
-        let more = more_faces(faces, over).min(MAX_CAGE_FACES);
+        let more = more_faces(count.max(faces), over).min(most);
         // A layout that did not grow (a mesh with no more facets to follow) will not grow again.
-        if within || options.faces.is_some() || more <= faces || count >= MAX_CAGE_FACES {
+        if within || options.faces.is_some() || more <= faces || count >= most {
             break;
         }
         faces = more;
@@ -175,12 +189,66 @@ pub fn cage_of_mesh(
     Ok(made)
 }
 
+/// How many faces a cage may have however few facets its mesh has: large flat facets that meet at
+/// all angles need many each.
+const FEW_FACES: usize = 1_000;
+
 /// How many faces to try after `faces` left the surface `over` tolerances from the mesh: a cubic
 /// comes nearer with the fourth power of its length, so with the square of their number. A few
-/// more are asked for than that, so that one more round is mostly the last.
+/// more are asked for than that, so that one more round is mostly the last, but not many times as
+/// many: far off in one place says little of the rest.
 fn more_faces(faces: usize, over: f64) -> usize {
     let share = 1.15 * over.max(1.0).sqrt();
-    (faces as f64 * share.clamp(1.5, 4.0)).ceil() as usize
+    (faces as f64 * share.clamp(1.5, 2.2)).ceil() as usize
+}
+
+/// About how many sheets a mesh's surface is made of where none are asked for: few enough to be
+/// edited one by one.
+const FEW_SHEETS: usize = 48;
+
+/// The cage of large quads, divided until the limit surface is within the tolerance, and its
+/// sheets; `None` where none can be laid out.
+fn large(
+    source: &SourceMesh,
+    options: &Options,
+    tidied: Tidied,
+    ask: Ask<'_>,
+) -> Result<Option<MeshCage>> {
+    let mut best: Option<(ControlCage, Deviation, usize)> = None;
+    let mut rounds = 0;
+    let target = options.faces.unwrap_or(FEW_SHEETS);
+    let first = layout::first_faces(source, options.tolerance);
+    let mut take = |laid: ControlCage, steps: usize| {
+        rounds += 1;
+        let (cage, deviation) = fit::fit(source, laid, options.tolerance, ask)?;
+        if best
+            .as_ref()
+            .is_none_or(|(_, held, _)| deviation.max() < held.max())
+        {
+            best = Some((cage, deviation, steps));
+        }
+        Ok(deviation.max() <= options.tolerance)
+    };
+    match layout::divided(source, target, first, &mut take, ask) {
+        Ok(()) | Err(SolidError::InvalidInput { .. }) => {}
+        Err(error) => return Err(error),
+    }
+    let Some((cage, deviation, steps)) = best else {
+        return Ok(None);
+    };
+    let sheets = match fit::sheets(&cage, steps, ask) {
+        Err(SolidError::InvalidInput { .. }) => return Ok(None),
+        made => made?,
+    };
+    Ok(Some(MeshCage {
+        cage,
+        deviation,
+        within: deviation.max() <= options.tolerance,
+        rounds,
+        flat: false,
+        tidied,
+        sheets,
+    }))
 }
 
 /// The cage of the source's own facets.
@@ -199,6 +267,7 @@ fn flat_cage(
         rounds: 1,
         flat: true,
         tidied,
+        sheets: Vec::new(),
     })
 }
 

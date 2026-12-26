@@ -176,6 +176,17 @@ impl<'a> Patches<'a> {
         &self.patches
     }
 
+    /// The point of a quad's two flat triangles at `uv`.
+    pub(super) fn flat(&self, quad: u32, [u, v]: [f64; 2]) -> Option<Vec3> {
+        let patch = self.patches.get(quad as usize)?;
+        let (a, far) = (patch[0], patch[15] - patch[0]);
+        Some(if v <= u {
+            a + (patch[3] - a) * (u - v) + far * v
+        } else {
+            a + (patch[12] - a) * (v - u) + far * u
+        })
+    }
+
     /// The point of the surface nearest `p`, from the nearest of the quads' flat triangles: a
     /// point of the surface in any case, so its distance is never less than the surface's.
     /// `hint` is a point of those triangles, to look no farther than; the nearest one replaces it.

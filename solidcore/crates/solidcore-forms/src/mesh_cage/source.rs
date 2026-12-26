@@ -3,7 +3,7 @@
 //!
 //! Upstream: none.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cad_geom::simplify::MeshDistance;
 use solidcore_kernel::math::det;
@@ -95,6 +95,52 @@ pub(super) fn unit(v: Vec3) -> Vec3 {
     v * (1.0 / v.length())
 }
 
+/// A point by its exact place.
+type Key = [u64; 3];
+
+fn key(p: Vec3) -> Key {
+    p.to_array().map(f64::to_bits)
+}
+
+/// The creases and corners of a mesh, by the places of their points.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Marked {
+    edges: BTreeSet<[Key; 2]>,
+    corners: BTreeSet<Key>,
+    corner_angle: f64,
+}
+
+impl Marked {
+    pub(super) fn new(
+        edges: impl Iterator<Item = [Vec3; 2]>,
+        corners: impl Iterator<Item = Vec3>,
+        corner_angle: f64,
+    ) -> Self {
+        Self {
+            edges: edges.map(|[a, b]| Self::ends(a, b)).collect(),
+            corners: corners.map(key).collect(),
+            corner_angle,
+        }
+    }
+
+    fn ends(a: Vec3, b: Vec3) -> [Key; 2] {
+        let (a, b) = (key(a), key(b));
+        if a < b {
+            [a, b]
+        } else {
+            [b, a]
+        }
+    }
+}
+
+/// What makes an edge a crease.
+enum Creases<'a> {
+    /// Its facets turn by more than this.
+    Angle(f64),
+    /// It is one of these.
+    Marked(&'a Marked),
+}
+
 impl SourceMesh {
     /// `triangles` over `positions`, corners at the same place, or as good as there, made one, facets with a corner twice
     /// left out, those that join along each edge found ([`super::pairing`]), and a point where fans
@@ -106,6 +152,28 @@ impl SourceMesh {
         positions: &[[f64; 3]],
         triangles: &[[u32; 3]],
         crease_angle: f64,
+        ask: Ask<'_>,
+    ) -> Result<Self> {
+        Self::built(positions, triangles, &Creases::Angle(crease_angle), ask)
+    }
+
+    /// [`Self::new`] with the creases and corners `marked`, whatever the facets turn by.
+    ///
+    /// # Errors
+    /// [`Self::new`]'s.
+    pub(super) fn with_marked(
+        positions: &[[f64; 3]],
+        triangles: &[[u32; 3]],
+        marked: &Marked,
+        ask: Ask<'_>,
+    ) -> Result<Self> {
+        Self::built(positions, triangles, &Creases::Marked(marked), ask)
+    }
+
+    fn built(
+        positions: &[[f64; 3]],
+        triangles: &[[u32; 3]],
+        creases: &Creases<'_>,
         ask: Ask<'_>,
     ) -> Result<Self> {
         if triangles.is_empty() {
@@ -129,18 +197,33 @@ impl SourceMesh {
                 unit(n)
             })
             .collect();
-        let mut edges = edges_of(&facets, &sides, &normals, crease_angle);
+        let angle = match creases {
+            Creases::Angle(angle) => *angle,
+            Creases::Marked(_) => std::f64::consts::PI,
+        };
+        let mut edges = edges_of(&facets, &sides, &normals, angle);
         let (around, around_from) = facets_around(&facets, points.len());
-        let turns = Broad {
-            points: &points,
-            facets: &facets,
-            normals: &normals,
-            around: &around,
-            around_from: &around_from,
+        match creases {
+            Creases::Angle(angle) => {
+                let turns = Broad {
+                    points: &points,
+                    facets: &facets,
+                    normals: &normals,
+                    around: &around,
+                    around_from: &around_from,
+                }
+                .keep_real(&mut edges, *angle);
+                without_loose_ends(&mut edges, &turns, *angle);
+                without_scraps(&points, &mut edges);
+            }
+            Creases::Marked(marked) => {
+                for edge in &mut edges {
+                    let [a, b] = edge.ends.map(at);
+                    let open = edge.facets.contains(&None);
+                    edge.sharp = open || marked.edges.contains(&Marked::ends(a, b));
+                }
+            }
         }
-        .keep_real(&mut edges, crease_angle);
-        without_loose_ends(&mut edges, &turns, crease_angle);
-        without_scraps(&points, &mut edges);
         ask()?;
         let (mut low, mut high) = (at(0), at(0));
         for p in &points {
@@ -152,8 +235,16 @@ impl SourceMesh {
             return Err(bad("the mesh has no area"));
         }
         // A chain of short sides around a curve is no row of corners, whatever the crease angle.
-        let corner_angle = crease_angle.clamp(0.35, 0.9);
-        let corners = corners_of(&points, &edges, corner_angle);
+        let (corner_angle, corners) = match creases {
+            Creases::Angle(angle) => {
+                let corner_angle = angle.clamp(0.35, 0.9);
+                (corner_angle, corners_of(&points, &edges, corner_angle))
+            }
+            Creases::Marked(marked) => {
+                let held = points.iter().map(|&p| marked.corners.contains(&key(p)));
+                (marked.corner_angle, held.collect())
+            }
+        };
         let over = smooth_neighbours(&facets, &edges);
         let patches = patches_of(&over);
         let shades = shades_of(&points, &facets, &over);

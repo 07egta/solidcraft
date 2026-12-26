@@ -721,6 +721,26 @@ fn the_nurbs_method_takes_damaged_meshes() {
     assert!(sheet.model.state().body("Mesh").unwrap().body.is_surface());
 }
 
+/// A flat sheet of 80 x 80 mm in squares of 10 mm, each cut in two, with five of the triangles
+/// missing: ragged holes with corners of 45 degrees. What is left is 6400 - 5 x 50 = 6150 mm2, and
+/// patches within the tolerance of 0.05 mm of its rims (320 mm outside, and five of 34.2 mm) are
+/// off that by 25 mm2 at the most.
+#[test]
+fn the_nurbs_method_takes_a_sheet_with_ragged_holes() {
+    let mut s = cube_mesh(|p, t| {
+        *p = (0..81).flat_map(|i| [f64::from(i % 9) * 10., f64::from(i / 9) * 10., 0.]).collect();
+        *t = (0..64_u32).map(|i| i / 8 * 9 + i % 8).flat_map(|c| [c, c + 1, c + 10, c, c + 10, c + 9]).collect();
+        for missing in [100, 73, 46, 45, 20] {
+            t.drain(missing * 3..missing * 3 + 3);
+        }
+    });
+    run(&mut s, "mesh.convert", json!({"body": "Mesh", "method": "nurbs"}));
+    let made = s.model.state().body("Mesh").unwrap().body.clone();
+    assert!(made.is_surface() && made.validity().is_empty(), "{:?}", made.validity());
+    let area = solidcraft_kernel::measure(&made).unwrap().area;
+    assert!((area - 6150.).abs() < 25., "{area}");
+}
+
 #[test]
 fn the_nurbs_methods_options_are_refused_out_of_range_and_with_another_method() {
     let mut s = imported_box();

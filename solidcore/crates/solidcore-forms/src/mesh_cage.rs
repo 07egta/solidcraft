@@ -124,7 +124,6 @@ pub fn cage_of_mesh(
         .clamp(MIN_CAGE_FACES, MAX_CAGE_FACES);
     let mut best: Option<MeshCage> = None;
     let mut rounds = 0;
-    let mut stale = 0;
     loop {
         ask()?;
         rounds += 1;
@@ -139,12 +138,6 @@ pub fn cage_of_mesh(
             Err(error) => return Err(error),
         };
         let within = deviation.max() <= options.tolerance;
-        let held = best.as_ref().map(|held| held.deviation.max());
-        stale = if held.is_some_and(|held| deviation.max() > 0.9 * held) {
-            stale + 1
-        } else {
-            0
-        };
         if best
             .as_ref()
             .is_none_or(|held| deviation.max() < held.deviation.max())
@@ -159,8 +152,7 @@ pub fn cage_of_mesh(
         }
         let more = faces.saturating_mul(2).min(MAX_CAGE_FACES);
         // A layout that did not grow (a mesh with no more facets to follow) will not grow again.
-        let grown = more <= faces || count >= MAX_CAGE_FACES;
-        if within || options.faces.is_some() || grown || stale >= STALE_ROUNDS {
+        if within || options.faces.is_some() || more <= faces || count >= MAX_CAGE_FACES {
             break;
         }
         faces = more;
@@ -171,9 +163,6 @@ pub fn cage_of_mesh(
     made.rounds = rounds;
     Ok(made)
 }
-
-/// How many rounds in a row may bring the surface no tenth closer: more faces do not help then.
-const STALE_ROUNDS: usize = 2;
 
 /// The cage of the source's own facets.
 fn flat_cage(source: &SourceMesh, options: &Options, ask: Ask<'_>) -> Result<MeshCage> {

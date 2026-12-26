@@ -254,7 +254,8 @@ mod tests {
     /// 0.04 mm to the surface and 0.03 mm back, with patches 0.02 mm from it: 0.06 mm.
     #[test]
     fn the_whole_distance_is_judged_against_the_tolerance_and_the_warning_says_what_to_change() {
-        let made = MeshPatches { patches: 6, cage_faces: 6, mesh_to_surface: 0.04, surface_to_mesh: 0.03, patch_fit: 0.02, tolerance: 0.05, flat: false };
+        let made =
+            MeshPatches { patches: 6, cage_faces: 6, mesh_to_surface: 0.04, surface_to_mesh: 0.03, patch_fit: 0.02, tolerance: 0.05, flat: false };
         assert!((made.deviation() - 0.06).abs() < 1e-15);
         assert!(!made.within_tolerance());
         let few = made.warning(Some(6)).unwrap();

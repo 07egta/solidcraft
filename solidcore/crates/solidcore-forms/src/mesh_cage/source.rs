@@ -96,7 +96,7 @@ pub(super) fn unit(v: Vec3) -> Vec3 {
 }
 
 impl SourceMesh {
-    /// `triangles` over `positions`, corners at the same place made one, facets with a corner twice
+    /// `triangles` over `positions`, corners at the same place, or as good as there, made one, facets with a corner twice
     /// left out, those that join along each edge found ([`super::pairing`]), and a point where fans
     /// of facets touch only there split into one a fan.
     ///
@@ -306,14 +306,64 @@ fn nearest_on(p: Vec3, corners: [Vec3; 3]) -> (Vec3, Part) {
     (best.1, best.2)
 }
 
+/// Corners nearer each other than this part of the mesh's size are one point: a file's numbers are
+/// often no finer (single precision keeps seven digits), and what is smaller is no hole or edge.
+const ONE_PLACE: f64 = 1e-7;
+
+/// The points made so far, found by where they are.
+struct Places {
+    /// How near two corners are one point.
+    near: f64,
+    /// The points in each cell of a grid of four times that.
+    cells: BTreeMap<[i64; 3], Vec<usize>>,
+    points: Vec<Vec3>,
+}
+
+impl Places {
+    /// The first point near `p`, or `p` as a new one.
+    fn at(&mut self, p: Vec3) -> usize {
+        let cell = |x: f64| (x / (4.0 * self.near)).floor() as i64;
+        let reach = |x: f64| cell(x - self.near)..=cell(x + self.near);
+        let mut found: Option<usize> = None;
+        for x in reach(p.x) {
+            for y in reach(p.y) {
+                for z in reach(p.z) {
+                    let here = self.cells.get(&[x, y, z]).into_iter().flatten();
+                    let near = here.copied().filter(|&i| {
+                        let q = self.points.get(i).copied().unwrap_or(p);
+                        (q - p).length() <= self.near
+                    });
+                    found = found.into_iter().chain(near).min();
+                }
+            }
+        }
+        found.unwrap_or_else(|| {
+            let own = [p.x, p.y, p.z].map(cell);
+            self.points.push(p);
+            let id = self.points.len() - 1;
+            self.cells.entry(own).or_default().push(id);
+            id
+        })
+    }
+}
+
 /// The points and facets of `triangles` with the corners at one place made one point.
 fn welded(
     positions: &[[f64; 3]],
     triangles: &[[u32; 3]],
     ask: Ask<'_>,
 ) -> Result<(Vec<Vec3>, Vec<[usize; 3]>)> {
-    let mut points: Vec<Vec3> = Vec::new();
-    let mut ids: BTreeMap<[u64; 3], usize> = BTreeMap::new();
+    let largest = positions
+        .iter()
+        .flatten()
+        .filter(|x| x.is_finite())
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    let mut places = Places {
+        // (every corner at the origin: no facet is left, whatever this is)
+        near: (ONE_PLACE * largest).max(f64::MIN_POSITIVE),
+        cells: BTreeMap::new(),
+        points: Vec::new(),
+    };
     // the point each position was found to be, so its place is looked up once
     let mut known: Vec<u32> = vec![NONE; positions.len()];
     let mut facets = Vec::new();
@@ -333,15 +383,9 @@ fn welded(
                 if p.iter().any(|x| !x.is_finite()) {
                     return Err(bad("a position is not finite"));
                 }
-                // (adding 0 makes -0 and 0 one place)
-                let place = p.map(|x| (x + 0.0).to_bits());
-                let id = *ids.entry(place).or_insert_with(|| {
-                    let [x, y, z] = *p;
-                    points.push(Vec3::new(x + 0.0, y + 0.0, z + 0.0));
-                    points.len() - 1
-                });
-                // (below 3 * MAX_SOURCE_TRIANGLES)
-                *known = id as u32;
+                // (adding 0 makes -0 and 0 one place; below 3 * MAX_SOURCE_TRIANGLES)
+                let [x, y, z] = p.map(|x| x + 0.0);
+                *known = places.at(Vec3::new(x, y, z)) as u32;
             }
             *slot = *known as usize;
         }
@@ -353,7 +397,7 @@ fn welded(
     if facets.is_empty() {
         return Err(bad("every triangle of the mesh is degenerate"));
     }
-    Ok((points, facets))
+    Ok((places.points, facets))
 }
 
 /// The side of a facet from its corner `side` to the next.

@@ -155,3 +155,31 @@ fn a_two_sided_sheet_and_a_one_sided_band_are_taken() {
         .collect();
     assert!(made(&positions, &facets).1 > 0);
 }
+
+/// A ball of rings whose points at the poles are a rounding error apart, as a sine of pi leaves
+/// them: closed, each pole one point, not a hole of that size.
+#[test]
+fn points_a_rounding_error_apart_are_one() {
+    let (around, up) = (12_u32, 8_u32);
+    let turn = |i: u32, n: u32| f64::from(i) / f64::from(n) * std::f64::consts::PI;
+    let positions: Vec<[f64; 3]> = (0..around)
+        .flat_map(|i| (0..=up).map(move |j| (2.0 * turn(i, around), turn(j, up))))
+        .map(|(a, b)| {
+            let r = 10.0 * b.sin();
+            [r * a.cos(), r * a.sin(), 10.0 * b.cos()]
+        })
+        .collect();
+    let at = |i: u32, j: u32| (i % around) * (up + 1) + j;
+    let facets: Vec<[u32; 3]> = (0..around)
+        .flat_map(|i| (0..up).map(move |j| (i, j)))
+        .flat_map(|(i, j)| {
+            let (a, b, c, d) = (at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j));
+            [[a, b, c], [a, c, d]]
+        })
+        .collect();
+    let mesh = SourceMesh::new(&positions, &facets, 0.8, &go()).unwrap();
+    assert!(mesh.closed());
+    // the rings between the poles, and the poles
+    assert_eq!(mesh.points.len(), (around * (up - 1) + 2) as usize);
+    assert_eq!(made(&positions, &facets).1, 0);
+}

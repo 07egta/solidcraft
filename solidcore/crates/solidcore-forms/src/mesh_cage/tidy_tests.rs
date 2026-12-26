@@ -174,10 +174,10 @@ fn a_wavy_rim_is_evened() {
     assert!(even.normals.iter().all(|n| n.z > 0.99));
 }
 
-/// A facet of 0.005 mm² beside a sheet of 400 is a speck; one of 0.5 is not.
+/// A facet of 0.005 mm² beside a sheet of 400 is a speck; one of 2 is not.
 #[test]
 fn only_a_speck_is_left_out() {
-    for (size, specks) in [(0.1, 1), (1.0, 0)] {
+    for (size, specks) in [(0.1, 1), (2.0, 0)] {
         let sheet = sheet(20, &[]);
         let mut positions: Vec<[f64; 3]> = sheet.points.iter().map(|p| [p.x, p.y, p.z]).collect();
         let mut facets: Vec<[u32; 3]> = sheet.facets.iter().map(|f| f.map(|v| v as u32)).collect();
@@ -199,4 +199,38 @@ fn only_a_speck_is_left_out() {
         );
         assert_eq!(tidy.facets.len() + specks, mesh.facets.len());
     }
+}
+
+/// A flat sheet of 20 by 20 squares with one inner point lifted by 0.4 of a square: its facets
+/// turn by more than the crease angle there, the sheet does not, so nothing inside is sharp. A
+/// sheet folded by 90 degrees along its middle keeps the 20 edges of the fold.
+#[test]
+fn noise_is_not_a_crease_and_a_fold_is() {
+    let sharp = |place: &dyn Fn(u32, u32) -> [f64; 3]| {
+        let at = |i: u32, j: u32| 21 * j + i;
+        let positions: Vec<[f64; 3]> = (0..21)
+            .flat_map(|j| (0..21).map(move |i| (i, j)))
+            .map(|(i, j)| place(i, j))
+            .collect();
+        let facets: Vec<[u32; 3]> = (0..20)
+            .flat_map(|j| (0..20).map(move |i| (i, j)))
+            .flat_map(|(i, j)| {
+                let [a, b, c, d] = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                [[a, b, c], [a, c, d]]
+            })
+            .collect();
+        let mesh = SourceMesh::new(&positions, &facets, 0.5, &|| Ok(())).unwrap();
+        let inside = mesh.edges.iter().filter(|e| !e.facets.contains(&None));
+        inside.filter(|e| e.sharp).count()
+    };
+    let lifted = |i: u32, j: u32| {
+        let z = if (i, j) == (8, 9) { 0.4 } else { 0.0 };
+        [f64::from(i), f64::from(j), z]
+    };
+    assert_eq!(sharp(&lifted), 0);
+    let folded = |i: u32, j: u32| {
+        let i = f64::from(i);
+        [i.min(10.0), f64::from(j), (i - 10.0).max(0.0)]
+    };
+    assert_eq!(sharp(&folded), 20);
 }

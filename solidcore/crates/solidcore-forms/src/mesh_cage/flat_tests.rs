@@ -56,3 +56,45 @@ fn a_mesh_of_many_facets_is_coarsened() {
     let whole: f64 = cage.faces.iter().map(area).sum();
     assert!((whole - 10_000.0).abs() < 1e-6, "{whole}");
 }
+
+/// A fan of 72 facets round one point has more there than the subdivision rules take: it is
+/// coarsened until it has few enough, and the disc keeps its area within a hundredth.
+#[test]
+fn a_fan_of_many_facets_is_coarsened() {
+    let rim = |i: u32| std::f64::consts::TAU * f64::from(i) / 72.0;
+    let mut positions = vec![[0.0; 3]];
+    for r in [1.0, 2.0, 3.0] {
+        positions.extend((0..72).map(|i| [r * rim(i).cos(), r * rim(i).sin(), 0.0]));
+    }
+    let at = |ring: u32, i: u32| 1 + 72 * ring + i % 72;
+    let mut facets: Vec<[u32; 3]> = (0..72).map(|i| [0, at(0, i), at(0, i + 1)]).collect();
+    for ring in 0..2 {
+        for i in 0..72 {
+            let [a, b, c, d] = [
+                at(ring, i),
+                at(ring + 1, i),
+                at(ring + 1, i + 1),
+                at(ring, i + 1),
+            ];
+            facets.extend([[a, b, c], [a, c, d]]);
+        }
+    }
+    let mesh = SourceMesh::new(&positions, &facets, 0.5, &go()).unwrap();
+    let cage = flat(&mesh, 0.1, &go()).unwrap();
+    cage.step(&cage.links().unwrap()).unwrap();
+    let place = |v: usize| cage.points[v];
+    let area = |f: &Vec<usize>| {
+        let fan = (1..f.len() - 1).map(|i| {
+            (place(f[i]) - place(f[0]))
+                .cross(place(f[i + 1]) - place(f[0]))
+                .z
+        });
+        0.5 * fan.sum::<f64>()
+    };
+    let whole: f64 = cage.faces.iter().map(area).sum();
+    assert!(
+        (whole / mesh.area - 1.0).abs() < 0.01,
+        "{whole} of {}",
+        mesh.area
+    );
+}

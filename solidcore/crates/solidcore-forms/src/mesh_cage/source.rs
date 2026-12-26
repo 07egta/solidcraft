@@ -129,7 +129,17 @@ impl SourceMesh {
                 unit(n)
             })
             .collect();
-        let edges = edges_of(&facets, &sides, &normals, crease_angle);
+        let mut edges = edges_of(&facets, &sides, &normals, crease_angle);
+        let (around, around_from) = facets_around(&facets, points.len());
+        Broad {
+            points: &points,
+            facets: &facets,
+            normals: &normals,
+            around: &around,
+            around_from: &around_from,
+        }
+        .keep_real(&mut edges, crease_angle);
+        without_scraps(&points, &mut edges);
         ask()?;
         let (mut low, mut high) = (at(0), at(0));
         for p in &points {
@@ -146,7 +156,6 @@ impl SourceMesh {
         let over = smooth_neighbours(&facets, &edges);
         let patches = patches_of(&over);
         let shades = shades_of(&points, &facets, &over);
-        let (around, around_from) = facets_around(&facets, points.len());
         ask()?;
         let nearest = MeshDistance::over(
             points.iter().map(|&p| values(p)).collect(),
@@ -508,6 +517,166 @@ fn edges_of(
         .collect();
     edges.sort_unstable_by_key(|e| e.ends);
     edges
+}
+
+/// The mesh around an edge, to tell a crease from the noise of small facets.
+struct Broad<'a> {
+    points: &'a [Vec3],
+    facets: &'a [[usize; 3]],
+    normals: &'a [Vec3],
+    around: &'a [u32],
+    around_from: &'a [u32],
+}
+
+/// How far around an edge the mesh is looked at, in edges of the mesh's mean length.
+const BROAD_REACH: f64 = 1.5;
+
+/// The most facets looked at around an edge.
+const BROAD_FACETS: usize = 256;
+
+/// The share of the crease angle the mesh turns by over a crease, taken broadly.
+const BROAD_SHARE: f64 = 0.7;
+
+/// The least cosine between a facet beside an edge and those that count with it: over another
+/// crease the mesh is another side of the part.
+const BROAD_ALIKE: f64 = 0.5;
+
+impl Broad<'_> {
+    fn at(&self, p: usize) -> Vec3 {
+        self.points.get(p).copied().unwrap_or(Vec3::ZERO)
+    }
+
+    fn around(&self, p: usize) -> impl Iterator<Item = usize> + '_ {
+        let from = self.around_from.get(p).copied().unwrap_or(0) as usize;
+        let to = self.around_from.get(p + 1).copied().unwrap_or(0) as usize;
+        let list = self.around.get(from..to).unwrap_or(&[]);
+        list.iter().map(|&f| f as usize)
+    }
+
+    /// Makes smooth again the sharp edges of `edges` over which the mesh turns only because its
+    /// facets there are small for their points' noise: what is around, by its area, does not.
+    fn keep_real(&self, edges: &mut [SourceEdge], crease_angle: f64) {
+        let length = |e: &SourceEdge| {
+            let [a, b] = e.ends;
+            (self.at(b) - self.at(a)).length()
+        };
+        let mean = edges.iter().map(length).sum::<f64>() / edges.len().max(1) as f64;
+        let least = det::cos(BROAD_SHARE * crease_angle);
+        for edge in edges.iter_mut().filter(|e| e.sharp) {
+            if let [Some(f), Some(g)] = edge.facets {
+                let [one, other] = self.sides(edge.ends, [f, g], BROAD_REACH * mean);
+                edge.sharp = one.dot(other) < least;
+            }
+        }
+    }
+
+    /// The way the mesh faces on the two sides of an edge, over what is within `reach` of it: the
+    /// facets on the side of each of its own two, `pair`, that face about as that one does.
+    fn sides(&self, ends: [usize; 2], pair: [usize; 2], reach: f64) -> [Vec3; 2] {
+        let [a, b] = ends.map(|p| self.at(p));
+        let middle = (a + b) * 0.5;
+        let normal = |f: usize| self.normals.get(f).copied().unwrap_or(Vec3::ZERO);
+        let centre = |f: usize| {
+            let facet = self.facets.get(f).copied().unwrap_or([0; 3]);
+            let [a, b, c] = facet.map(|p| self.at(p));
+            (a + b + c) * (1.0 / 3.0)
+        };
+        let [own, other] = pair.map(normal);
+        // from the second facet's side of the edge to the first's
+        let mut across = unit(own + other).cross(b - a);
+        if (centre(pair[0]) - centre(pair[1])).dot(across) < 0.0 {
+            across = across * -1.0;
+        }
+        let mut sums = [Vec3::ZERO; 2];
+        let mut met: std::collections::BTreeSet<usize> = pair.into_iter().collect();
+        let mut list = pair.to_vec();
+        let mut next = 0;
+        while let Some(&f) = list.get(next) {
+            next += 1;
+            let facet = self.facets.get(f).copied().unwrap_or([0; 3]);
+            let [p, q, r] = facet.map(|p| self.at(p));
+            let area = (q - p).cross(r - p);
+            let first = (centre(f) - middle).dot(across) >= 0.0;
+            let side = usize::from(if pair.contains(&f) {
+                f != pair[0]
+            } else {
+                !first
+            });
+            let beside = if side == 0 { own } else { other };
+            if let Some(sum) = sums.get_mut(side) {
+                if normal(f).dot(beside) > BROAD_ALIKE {
+                    *sum += area;
+                }
+            }
+            for v in facet {
+                if (self.at(v) - middle).length() > reach || list.len() >= BROAD_FACETS {
+                    continue;
+                }
+                for g in self.around(v) {
+                    if met.insert(g) {
+                        list.push(g);
+                    }
+                }
+            }
+        }
+        sums.map(unit)
+    }
+}
+
+/// The longest run of creases taken for noise, as a share of the mesh's diagonal.
+const SCRAP: f64 = 0.05;
+
+/// Makes smooth the sharp edges that hang together in a short run with loose ends: a scan's noise
+/// leaves such scraps, and a small feature's edges close around it.
+fn without_scraps(points: &[Vec3], edges: &mut [SourceEdge]) {
+    let at = |p: usize| points.get(p).copied().unwrap_or(Vec3::ZERO);
+    let (mut low, mut high) = (at(0), at(0));
+    for &p in points {
+        low = Vec3::new(low.x.min(p.x), low.y.min(p.y), low.z.min(p.z));
+        high = Vec3::new(high.x.max(p.x), high.y.max(p.y), high.z.max(p.z));
+    }
+    let longest = SCRAP * (high - low).length();
+    let inside = |e: &SourceEdge| e.sharp && !e.facets.contains(&None);
+    let mut at_point = BTreeMap::<usize, Vec<usize>>::new();
+    for (i, edge) in edges.iter().enumerate().filter(|(_, e)| inside(e)) {
+        for p in edge.ends {
+            at_point.entry(p).or_default().push(i);
+        }
+    }
+    let mut met = vec![false; edges.len()];
+    for start in 0..edges.len() {
+        if met.get(start) != Some(&false) || !edges.get(start).is_some_and(inside) {
+            continue;
+        }
+        let mut run = vec![start];
+        let mut ends = std::collections::BTreeSet::new();
+        let (mut next, mut length) = (0, 0.0);
+        if let Some(met) = met.get_mut(start) {
+            *met = true;
+        }
+        while let Some(edge) = run.get(next).and_then(|&i| edges.get(i)) {
+            next += 1;
+            let [a, b] = edge.ends;
+            length += (at(b) - at(a)).length();
+            for p in edge.ends {
+                ends.insert(p);
+                for &i in at_point.get(&p).into_iter().flatten() {
+                    if let Some(met @ false) = met.get_mut(i) {
+                        *met = true;
+                        run.push(i);
+                    }
+                }
+            }
+        }
+        // (a run without a loop has one point more than edges)
+        if length < longest && ends.len() > run.len() {
+            for i in run {
+                if let Some(edge) = edges.get_mut(i) {
+                    edge.sharp = false;
+                }
+            }
+        }
+    }
 }
 
 /// Which points are corners.

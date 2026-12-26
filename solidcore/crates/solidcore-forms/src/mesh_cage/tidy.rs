@@ -38,14 +38,18 @@ const MOST_SIDES: usize = 64;
 const ROUND: usize = 8;
 
 /// The largest share of the mesh's area, and of its diagonal, of an open piece left out.
-const SPECK_AREA: f64 = 5e-4;
-const SPECK_WIDTH: f64 = 0.03;
+const SPECK_AREA: f64 = 2e-3;
+const SPECK_WIDTH: f64 = 0.08;
 
 /// The fewest sides of a boundary that is evened, the turn at a point (its cosine) that is a
 /// tooth, and the least share of the points that are teeth, each way.
 const LEAST_RAGGED: usize = 12;
 const TOOTH: f64 = 0.8;
 const TEETH: f64 = 0.1;
+
+/// The least share, each way, of the points that turn for a boundary that was ragged to be evened
+/// once it is trimmed.
+const TURNING: f64 = 0.04;
 
 /// The cosine of the widest corner of a facet that stands out of a ragged boundary.
 const TOOTH_TIP: f64 = 0.17;
@@ -55,8 +59,17 @@ const TOOTH_TIP: f64 = 0.17;
 const MOST_NOTCH: usize = 8;
 const NOTCH: f64 = 0.75;
 
+/// How often what stands out of a ragged boundary is taken off and its notches filled.
+const TRIMMINGS: usize = 4;
+
 /// How often each point of a ragged boundary goes half way to the middle of its neighbours.
 const EVENINGS: usize = 12;
+
+/// How many facets in from a ragged boundary the points go with it.
+const RINGS: usize = 3;
+
+/// How often points are held back where a facet would turn over.
+const HOLDS: usize = 8;
 
 /// What was put right.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -107,30 +120,42 @@ pub(super) fn tidied(
     } else {
         remade(&points, &facets, crease_angle, ask)?
     };
-    let mut teeth = BTreeSet::new();
-    for rim in rims(&mesh) {
-        if is_ragged(&mesh, &rim) {
-            done.rims += 1;
-            teeth.extend(teeth_of(&mesh, &rim));
-        }
-    }
-    if !teeth.is_empty() {
-        let kept = mesh.facets.iter().enumerate();
-        let kept = kept.filter(|(f, _)| !teeth.contains(f)).map(|(_, f)| *f);
-        mesh = remade(&mesh.points, &kept.collect::<Vec<_>>(), crease_angle, ask)?;
-    }
+    done.rims = rims(&mesh)
+        .iter()
+        .filter(|r| is_ragged(&mesh, r, TEETH))
+        .count();
     if done.rims > 0 {
-        let ragged = rims(&mesh).into_iter().filter(|rim| is_ragged(&mesh, rim));
-        let fills: Vec<[usize; 3]> = ragged.flat_map(|rim| notches(&mesh, &rim)).collect();
-        if !fills.is_empty() {
-            let facets: Vec<[usize; 3]> = mesh.facets.iter().copied().chain(fills).collect();
+        for _ in 0..TRIMMINGS {
+            let teeth: BTreeSet<usize> = ragged(&mesh, TEETH)
+                .iter()
+                .flat_map(|rim| teeth_of(&mesh, rim))
+                .collect();
+            if !teeth.is_empty() {
+                let kept = mesh.facets.iter().enumerate();
+                let kept = kept.filter(|(f, _)| !teeth.contains(f)).map(|(_, f)| *f);
+                mesh = remade(&mesh.points, &kept.collect::<Vec<_>>(), crease_angle, ask)?;
+            }
+            let rims = ragged(&mesh, TEETH);
+            let fills: Vec<[usize; 3]> = rims.iter().flat_map(|rim| notches(&mesh, rim)).collect();
+            if fills.is_empty() && teeth.is_empty() {
+                break;
+            }
+            if !fills.is_empty() {
+                let facets: Vec<[usize; 3]> = mesh.facets.iter().copied().chain(fills).collect();
+                mesh = remade(&mesh.points, &facets, crease_angle, ask)?;
+            }
+        }
+        // (what hung on the boundary by a tooth is loose now)
+        let (facets, specks) = without_specks(&mesh);
+        if specks > 0 {
+            done.specks += specks;
             mesh = remade(&mesh.points, &facets, crease_angle, ask)?;
         }
         points.clone_from(&mesh.points);
         let mut moved = false;
-        for rim in rims(&mesh) {
+        for rim in ragged(&mesh, TURNING) {
             ask()?;
-            moved |= is_ragged(&mesh, &rim) && evened(&mesh, &rim, &mut points);
+            moved |= evened(&mesh, &rim, &mut points);
         }
         if moved {
             mesh = remade(&points, &mesh.facets, crease_angle, ask)?;
@@ -376,8 +401,16 @@ fn least_area(points: &[Vec3], ring: &[usize]) -> Option<Vec<[usize; 3]>> {
     Some(out)
 }
 
-/// Whether `rim` goes up and down from facet to facet: it has many teeth, both in and out.
-fn is_ragged(mesh: &SourceMesh, rim: &[usize]) -> bool {
+/// The boundaries of `mesh` of whose points at least `share` turn each way.
+fn ragged(mesh: &SourceMesh, share: f64) -> Vec<Vec<usize>> {
+    let mut rims = rims(mesh);
+    rims.retain(|rim| is_ragged(mesh, rim, share));
+    rims
+}
+
+/// Whether `rim` goes up and down from facet to facet: at `share` of its points or more it turns
+/// in, and at as many out.
+fn is_ragged(mesh: &SourceMesh, rim: &[usize], share: f64) -> bool {
     if rim.len() < LEAST_RAGGED {
         return false;
     }
@@ -388,7 +421,7 @@ fn is_ragged(mesh: &SourceMesh, rim: &[usize]) -> bool {
             .filter(|&&(c, left)| c < TOOTH && left == to_left);
         one_way.count() as f64
     };
-    count(true).min(count(false)) >= TEETH * rim.len() as f64
+    count(true).min(count(false)) >= share * rim.len() as f64
 }
 
 /// The facets that fill the notches of `rim`: where it is much shorter straight across than along
@@ -462,8 +495,8 @@ fn teeth_of(mesh: &SourceMesh, rim: &[usize]) -> Vec<usize> {
     facets.into_iter().filter(stands_out).collect()
 }
 
-/// Moves the points of `rim` in `points` until it runs evenly, no facet turned over by it.
-/// Whether they moved.
+/// Moves the points of `rim` in `points` until it runs evenly, and those a few facets in with
+/// them, no facet turned over by it. Whether they moved.
 fn evened(mesh: &SourceMesh, rim: &[usize], points: &mut [Vec3]) -> bool {
     let start: Vec<Vec3> = rim.iter().map(|&v| at(&mesh.points, v)).collect();
     let mut even = start.clone();
@@ -476,40 +509,77 @@ fn evened(mesh: &SourceMesh, rim: &[usize], points: &mut [Vec3]) -> bool {
             .map(|(&p, (&before, &after))| p * 0.5 + (before + after) * 0.25)
             .collect();
     }
-    let mut share = vec![1.0_f64; rim.len()];
     let index: BTreeMap<usize, usize> = rim.iter().enumerate().map(|(i, &v)| (v, i)).collect();
-    let around: BTreeSet<usize> = rim.iter().flat_map(|&v| mesh.facets_at(v)).collect();
-    // A facet that would turn over holds its points back by half, again and again.
-    for round in 0.. {
+    let (near, around) = near(mesh, rim);
+    let inside: Vec<(usize, Vec<usize>)> = near
+        .into_iter()
+        .map(|v| {
+            let corners = mesh.facets_at(v).filter_map(|f| mesh.facets.get(f));
+            let ring: BTreeSet<usize> = corners.flatten().copied().filter(|&w| w != v).collect();
+            (v, ring.into_iter().collect())
+        })
+        .collect();
+    let mut share = vec![1.0_f64; rim.len()];
+    // A facet that would turn over holds the points of the rim near it back by half, and in the
+    // last round for good.
+    for round in 0..HOLDS {
         for ((&v, share), (&from, &to)) in rim.iter().zip(&share).zip(start.iter().zip(&even)) {
             if let Some(slot) = points.get_mut(v) {
                 *slot = from + (to - from) * *share;
             }
         }
-        let mut turned = false;
-        for &f in &around {
-            let (Some(facet), Some(&normal)) = (mesh.facets.get(f), mesh.normals.get(f)) else {
-                continue;
-            };
-            let [a, b, c] = facet.map(|v| at(points, v));
-            let old = facet.map(|v| at(&mesh.points, v));
-            let old = (old[1] - old[0]).cross(old[2] - old[0]).length();
-            // (nor may it be left with next to no area)
-            if (b - a).cross(c - a).dot(normal) < 0.1 * old {
-                turned = true;
-                for i in facet.iter().filter_map(|v| index.get(v)) {
-                    if let Some(share) = share.get_mut(*i) {
-                        *share = if round < 8 { *share * 0.5 } else { 0.0 };
-                    }
+        for (v, _) in &inside {
+            if let Some(slot) = points.get_mut(*v) {
+                *slot = at(&mesh.points, *v);
+            }
+        }
+        for _ in 0..EVENINGS {
+            for (v, ring) in &inside {
+                let sum = ring.iter().fold(Vec3::ZERO, |sum, &w| sum + at(points, w));
+                if let Some(slot) = points.get_mut(*v) {
+                    *slot = *slot * 0.5 + sum * (0.5 / ring.len().max(1) as f64);
                 }
             }
         }
-        // (past the eighth round each one more holds a point for good)
-        if !turned || round > 9 + rim.len() {
+        let turned = around.iter().filter(|&&f| {
+            let facet = mesh.facets.get(f).copied().unwrap_or([0; 3]);
+            let shade = mesh.shades.get(f).copied().unwrap_or(Vec3::ZERO);
+            let [a, b, c] = facet.map(|v| at(points, v));
+            unit((b - a).cross(c - a)).dot(shade) < LEAST_FACING
+        });
+        let mut held = false;
+        for v in turned.filter_map(|&f| mesh.facets.get(f)).flatten() {
+            let corners = mesh.facets_at(*v).filter_map(|f| mesh.facets.get(f));
+            for i in corners.flatten().filter_map(|w| index.get(w)) {
+                if let Some(share) = share.get_mut(*i) {
+                    held |= *share > 0.0;
+                    *share = if round + 2 < HOLDS { *share * 0.5 } else { 0.0 };
+                }
+            }
+        }
+        if !held {
             break;
         }
     }
-    share.iter().any(|&s| s > 0.0)
+    true
+}
+
+/// The points inside the mesh a few facets from `rim`, and the facets around them and it.
+fn near(mesh: &SourceMesh, rim: &[usize]) -> (BTreeSet<usize>, BTreeSet<usize>) {
+    let mut open: BTreeSet<usize> = BTreeSet::new();
+    for edge in mesh.edges.iter().filter(|e| e.facets.contains(&None)) {
+        open.extend(edge.ends);
+    }
+    let mut points: BTreeSet<usize> = rim.iter().copied().collect();
+    let mut facets = BTreeSet::new();
+    for _ in 0..RINGS {
+        facets.extend(points.iter().flat_map(|&v| mesh.facets_at(v)));
+        let corners = facets.iter().filter_map(|&f| mesh.facets.get(f)).flatten();
+        points.extend(corners.copied());
+    }
+    facets.extend(points.iter().flat_map(|&v| mesh.facets_at(v)));
+    points.retain(|v| !open.contains(v));
+    (points, facets)
 }
 
 #[cfg(test)]

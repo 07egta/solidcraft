@@ -15,6 +15,12 @@ use super::source::unit;
 use super::{creased, layout, Ask, SourceMesh};
 use crate::form_limit::ControlCage;
 
+/// The most facets at a point: the subdivision rules take no more than 64 faces there.
+const MOST_AT_A_POINT: usize = 60;
+
+/// How often a mesh is coarsened further while it has too many facets, or too many at a point.
+const COARSENINGS: usize = 6;
+
 /// The most facets taken as they are.
 const MOST_FACETS: usize = 8_000;
 
@@ -30,11 +36,15 @@ const LEAST_FACING: f64 = 0.3;
 /// # Errors
 /// `ask`'s, and a mesh with no facet that has an area.
 pub(super) fn flat(source: &SourceMesh, tolerance: f64, ask: Ask<'_>) -> Result<ControlCage> {
-    let (points, facets) = if source.facets.len() > MOST_FACETS {
-        layout::coarse(source, MOST_FACETS, ask)?
-    } else {
-        (source.points.clone(), source.facets.clone())
-    };
+    let (mut points, mut facets) = (source.points.clone(), source.facets.clone());
+    let mut most = MOST_FACETS;
+    for _ in 0..COARSENINGS {
+        if facets.len() <= most && fewest_enough(&facets, points.len()) {
+            break;
+        }
+        most = most.min(facets.len() * 3 / 4);
+        (points, facets) = layout::coarse(source, most, ask)?;
+    }
     let place = |v: usize| points.get(v).copied().unwrap_or(Vec3::ZERO);
     let stands = |f: &&[usize; 3]| {
         let [a, b, c] = f.map(place);
@@ -65,6 +75,17 @@ pub(super) fn flat(source: &SourceMesh, tolerance: f64, ask: Ask<'_>) -> Result<
         faces,
         error: 0.0,
     })
+}
+
+/// Whether no point has too many facets.
+fn fewest_enough(facets: &[[usize; 3]], points: usize) -> bool {
+    let mut count = vec![0_usize; points];
+    for v in facets.iter().flatten() {
+        if let Some(count) = count.get_mut(*v) {
+            *count += 1;
+        }
+    }
+    count.iter().all(|&count| count <= MOST_AT_A_POINT)
 }
 
 /// The facets of `mesh`, those that make good quads joined two by two, the best first.

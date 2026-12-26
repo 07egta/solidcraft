@@ -19,6 +19,9 @@ pub(super) const ASK_EVERY: usize = 1 << 13;
 const LONG: f64 = 4.0 / 3.0;
 const SHORT: f64 = 4.0 / 5.0;
 
+/// The longest a split may leave the halves of an edge, over the edge.
+const SHORTER: f64 = 0.9;
+
 /// The least part of a triangle's normal that lies along the way the mesh faces there.
 const FACING: f64 = 0.3;
 
@@ -221,9 +224,15 @@ impl<'a> Net<'a> {
         settled.unwrap_or((self.point(a), self.place(a)))
     }
 
-    /// Splits side `h` in the middle.
-    pub(super) fn split(&mut self, h: usize) -> usize {
-        let (point, place) = self.middle(h);
+    /// Whether splitting side `h` at `point` leaves two shorter ones. Between two parts of the
+    /// mesh that are close, the point of it nearest the middle can be at an end.
+    fn shortens(&self, h: usize, point: Vec3) -> bool {
+        let ends = [self.tri.from(h), self.tri.to(h)].map(|p| (point - self.point(p)).length());
+        ends.iter().all(|&half| half <= SHORTER * self.length(h))
+    }
+
+    /// Splits side `h` at the point given, its middle.
+    fn split(&mut self, h: usize, (point, place): (Vec3, Place)) -> usize {
         let size = |p: usize| at(&self.sizes, p);
         let size = 0.5 * (size(self.tri.from(h)) + size(self.tri.to(h)));
         self.points.push(point);
@@ -348,6 +357,8 @@ impl<'a> Net<'a> {
 
     /// Splits the edges longer than asked, the longest first, turning edges between.
     pub(super) fn refine(&mut self, most: usize, ask: Ask<'_>) -> Result<()> {
+        // the stretch from which no edge could be made shorter
+        let mut hopeless = f64::INFINITY;
         loop {
             let longest = (0..self.tri.sides())
                 .filter(|&h| self.tri.stands(h))
@@ -355,7 +366,7 @@ impl<'a> Net<'a> {
             if longest <= LONG || !longest.is_finite() {
                 return Ok(());
             }
-            let long = LONG.max(0.6 * longest);
+            let long = LONG.max(0.6 * longest.min(hopeless));
             // A split gives sides beside it new numbers, so the new ones are gone through too: a
             // long edge between two others that are split first is not passed over. The edges of
             // points this round makes wait until some have been turned.
@@ -370,9 +381,19 @@ impl<'a> Net<'a> {
                 }
                 let here = self.tri.stands(h) && self.tri.from(h).max(self.tri.to(h)) < old;
                 if here && self.stretch(h) > long {
-                    self.split(h);
+                    let middle = self.middle(h);
+                    if self.shortens(h, middle.0) {
+                        self.split(h, middle);
+                    }
                 }
                 h += 1;
+            }
+            if self.points.len() == old {
+                if long <= LONG {
+                    return Ok(());
+                }
+                hopeless = long;
+                continue;
             }
             self.turn_edges(ask)?;
         }

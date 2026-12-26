@@ -480,12 +480,13 @@ fn sewn(
     if !definition.placement.is_identity() {
         body = crate::kernel::place_matrix(&body, definition.placement.matrix())?;
     }
+    let patches = body.face_count();
     Ok((
         body,
         ConversionReport {
             sampled_deviation_mm: sampled_deviation,
             subdivision_level: fit.subdivision_level,
-            patches: body.face_count(),
+            patches,
             root_surfaces: fit.patches.len() + quad_caps.len(),
             trimmed_roots: *trimmed_roots,
             patch_roots,

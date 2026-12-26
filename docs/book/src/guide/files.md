@@ -351,8 +351,12 @@ body is made all the same, and the feature's warning gives the distance and what
 
 **Repair mesh first** (`repair: true`) repairs the mesh, without moving it, before any method
 runs: holes filled over their own corners, doubled, flipped and stray facets put right. A mesh
-the repair cannot close is refused, naming the edges left. The NURBS method takes a mesh that is
-left open, and refuses only one that still has edges of more than two triangles.
+the repair cannot close is refused, naming the edges left.
+
+The NURBS method takes damaged meshes with or without the repair, up to two million triangles.
+Triangles wound the wrong way are turned over and repeated ones counted once. Where more than two
+triangles meet at an edge, it joins those that enclose the inside of the mesh and leaves any other
+as an open edge. Holes stay open unless the repair fills them.
 
 To convert a standalone STL file without adding it to the open design, use
 `file.stl_to_step` with `input` and `output` paths. It imports the STL into a temporary design,

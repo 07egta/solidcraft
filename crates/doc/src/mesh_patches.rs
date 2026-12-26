@@ -149,8 +149,7 @@ fn unless_stopped(error: DocError) -> DocError {
 /// with its measured distance.
 ///
 /// # Errors
-/// An edge of more than two triangles or of two wound against each other (the message names the
-/// repair), a malformed or too large mesh, options out of range, and cancellation.
+/// A malformed or too large mesh, options out of range, and cancellation.
 pub fn cage(positions: &[Vec3], triangles: &[[u32; 3]], options: &CageOptions) -> Result<MeshCage> {
     let steps = Steps::new();
     cage_mesh(positions, triangles, options, &|| steps.ask(Stage::Cage)).map_err(unless_stopped)
@@ -158,15 +157,8 @@ pub fn cage(positions: &[Vec3], triangles: &[[u32; 3]], options: &CageOptions) -
 
 #[cfg(feature = "mesh-convert")]
 fn cage_mesh(positions: &[Vec3], triangles: &[[u32; 3]], options: &CageOptions, stop: &dyn Fn() -> bool) -> Result<MeshCage> {
-    use solidcraft_feature_mesh_fit::ops::mesh::MeshFitError;
-    solidcraft_kernel::guard("mesh cage", || Ok(solidcraft_feature_mesh_fit::ops::mesh::cage_mesh(positions, triangles, options, stop)))?.map_err(
-        |error| {
-            DocError::Invalid(match error {
-                MeshFitError::NotManifold(why) => format!("{why}: turn on Repair (`repair: true`) to put the mesh right first"),
-                other => other.to_string(),
-            })
-        },
-    )
+    solidcraft_kernel::guard("mesh cage", || Ok(solidcraft_feature_mesh_fit::ops::mesh::cage_mesh(positions, triangles, options, stop)))?
+        .map_err(|error| DocError::Invalid(error.to_string()))
 }
 
 /// A build without `mesh-convert` (the kernel stub build) makes no cage of a mesh.

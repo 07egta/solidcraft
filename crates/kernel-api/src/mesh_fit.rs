@@ -154,10 +154,6 @@ pub enum MeshFitError {
     /// The work was cancelled.
     #[error("{0}")]
     Cancelled(Cow<'static, str>),
-    /// An edge of the mesh has more than two triangles, or two wound against each other, which
-    /// [`MeshFit::repair_mesh`] may put right.
-    #[error("{0}")]
-    NotManifold(Cow<'static, str>),
     /// The mesh was refused, or the kernel failed while fitting or repairing it.
     #[error("{0}")]
     Failed(Cow<'static, str>),
@@ -188,9 +184,7 @@ pub trait MeshFit: Backend {
     /// from the mesh also where that is past the tolerance.
     ///
     /// # Errors
-    /// [`MeshFitError`]: a mesh that is not a surface along one of its edges
-    /// ([`MeshFitError::NotManifold`]), a malformed or too large one, options out of range, and
-    /// cancellation.
+    /// [`MeshFitError`]: a malformed or too large mesh, options out of range, and cancellation.
     fn cage_mesh(&self, positions: &[Vec3], triangles: &[[u32; 3]], options: &CageOptions, stop: &dyn Fn() -> bool)
     -> Result<MeshCage, MeshFitError>;
 }

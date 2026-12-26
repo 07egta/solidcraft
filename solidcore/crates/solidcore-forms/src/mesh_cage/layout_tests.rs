@@ -834,16 +834,16 @@ fn the_smallest_meshes_are_laid_out() {
             }
         }
     }
-    // two facets back to back, closed all around; and one alone
-    let flat = SourceMesh::new(&corners, &[[0, 1, 2], [0, 2, 1]], CREASE, &go).unwrap();
-    is_closed_ball(&lay_out(&flat, 6, &go).unwrap());
-    let alone = SourceMesh::new(&corners, &[[0, 1, 2]], CREASE, &go).unwrap();
-    let cage = lay_out(&alone, 6, &go).unwrap();
-    let faces = cage.faces.iter().map(|f| f.iter().copied());
-    assert_eq!(check::shapes(cage.points.len(), faces), Some(vec![(1, 1)]));
-    // a boundary is sharp as it is, but its corners are to be said
-    assert!(cage.edges.is_empty());
-    assert_eq!(cage.vertices.len(), 3);
+    // one facet, and the same listed from both sides: one sheet
+    for facets in [&[[0, 1, 2]][..], &[[0, 1, 2], [0, 2, 1]]] {
+        let source = SourceMesh::new(&corners, facets, CREASE, &go).unwrap();
+        let cage = lay_out(&source, 6, &go).unwrap();
+        let faces = cage.faces.iter().map(|f| f.iter().copied());
+        assert_eq!(check::shapes(cage.points.len(), faces), Some(vec![(1, 1)]));
+        // a boundary is sharp as it is, but its corners are to be said
+        assert!(cage.edges.is_empty());
+        assert_eq!(cage.vertices.len(), 3);
+    }
 }
 
 #[test]

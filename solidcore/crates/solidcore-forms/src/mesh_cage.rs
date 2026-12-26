@@ -2,7 +2,7 @@
 //! mesh: the first half of turning a mesh into NURBS patches (the Forms fit turns the limit
 //! surface into them).
 //!
-//! 1. [`source`] welds the mesh and finds its parts, open boundaries and creases (an edge whose
+//! 1. [`source`] welds the mesh, joins its facets ([`pairing`]) and finds its parts, open boundaries and creases (an edge whose
 //!    two facets turn by more than the crease angle).
 //! 2. [`layout`] lays out about the asked number of faces over it, mostly quads, with the creases
 //!    and boundaries along cage edges.
@@ -23,9 +23,10 @@ use crate::form_limit::ControlCage;
 
 pub mod fit;
 pub mod layout;
+mod pairing;
 pub mod source;
 
-pub use source::{SourceMesh, NOT_MANIFOLD};
+pub use source::SourceMesh;
 
 const OPERATION: &str = "form mesh cage";
 
@@ -90,14 +91,14 @@ pub struct MeshCage {
     pub rounds: usize,
 }
 
-/// The cage of `positions` and `triangles` (each three indices of `positions`, wound alike) made to
+/// The cage of `positions` and `triangles` (each three indices of `positions`) made to
 /// `options`. A mesh of several parts gives one cage of as many parts; an open mesh an open cage,
-/// its boundary along the mesh's.
+/// its boundary along the mesh's. Facets wound against each other, listed twice or more than two on
+/// an edge are taken as they are: which of them join is chosen, and no point moves.
 ///
 /// # Errors
 /// `InvalidInput` for a mesh with no triangles or more than [`MAX_SOURCE_TRIANGLES`], an index past
-/// the positions, a position not finite, an edge of more than two facets or of two wound against
-/// each other (repair such a mesh first), and options out of range; `ask`'s error.
+/// the positions, a position not finite, and options out of range; `ask`'s error.
 pub fn cage_of_mesh(
     positions: &[[f64; 3]],
     triangles: &[[u32; 3]],

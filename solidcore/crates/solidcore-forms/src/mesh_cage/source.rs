@@ -9,15 +9,11 @@ use cad_geom::simplify::MeshDistance;
 use solidcore_kernel::math::det;
 use solidcore_kernel::{Result, Vec3};
 
+use super::pairing::settled;
 use super::{bad, Ask, MAX_SOURCE_TRIANGLES};
 
 /// How often a loop over the mesh asks whether to go on.
 const ASK_EVERY: usize = 1 << 14;
-
-/// Why a mesh with an edge of more than two facets, or of two wound against each other, is
-/// refused. A caller with a mesh repair compares the reason with this to offer it.
-pub const NOT_MANIFOLD: &str =
-    "an edge of the mesh has more than two triangles, or two wound against each other";
 
 /// No facet, in the tables of facets.
 const NONE: u32 = u32::MAX;
@@ -101,7 +97,8 @@ pub(super) fn unit(v: Vec3) -> Vec3 {
 
 impl SourceMesh {
     /// `triangles` over `positions`, corners at the same place made one, facets with a corner twice
-    /// left out, and a point where fans of facets touch only there split into one a fan.
+    /// left out, those that join along each edge found ([`super::pairing`]), and a point where fans
+    /// of facets touch only there split into one a fan.
     ///
     /// # Errors
     /// As [`super::cage_of_mesh`] says of the mesh.
@@ -119,7 +116,8 @@ impl SourceMesh {
         }
         let (points, facets) = welded(positions, triangles, ask)?;
         ask()?;
-        let sides = joined_sides(&facets)?;
+        let (points, facets, sides) = settled(points, facets);
+        ask()?;
         let (points, facets) = one_fan_each(&points, facets, &sides);
         let at = |i: usize| points.get(i).copied().unwrap_or(Vec3::ZERO);
         let mut area = 0.0;
@@ -154,7 +152,7 @@ impl SourceMesh {
             points.iter().map(|&p| values(p)).collect(),
             facets
                 .iter()
-                // (below 3 * MAX_SOURCE_TRIANGLES)
+                // (below 12 * MAX_SOURCE_TRIANGLES)
                 .map(|f| f.map(|i| i as u32))
                 .collect(),
         );
@@ -359,42 +357,14 @@ fn welded(
 }
 
 /// The side of a facet from its corner `side` to the next.
-fn ends_of(facets: &[[usize; 3]], facet: usize, side: usize) -> [usize; 2] {
+pub(super) fn ends_of(facets: &[[usize; 3]], facet: usize, side: usize) -> [usize; 2] {
     let corners = facets.get(facet).copied().unwrap_or([0; 3]);
     let corner = |i: usize| corners.get(i % 3).copied().unwrap_or(0);
     [corner(side), corner(side + 1)]
 }
 
 /// A side of a facet: the facet and the corner the side starts at.
-type Side = (u32, u8);
-
-/// The sides of `facets` that lie on one edge, each edge's together, ordered by the edge's ends:
-/// first the side that runs from its smaller end.
-fn joined_sides(facets: &[[usize; 3]]) -> Result<Vec<[Option<Side>; 2]>> {
-    let mut sides: Vec<(u32, u32, bool, u32, u8)> = Vec::new();
-    for f in 0..facets.len() {
-        for side in 0..3_u8 {
-            let [from, to] = ends_of(facets, f, usize::from(side));
-            // (all below 3 * MAX_SOURCE_TRIANGLES)
-            let (low, high) = (from.min(to) as u32, from.max(to) as u32);
-            sides.push((low, high, from > to, f as u32, side));
-        }
-    }
-    sides.sort_unstable();
-    let mut out: Vec<[Option<Side>; 2]> = Vec::new();
-    let mut held: Option<(u32, u32)> = None;
-    for (low, high, back, facet, side) in sides {
-        if held != Some((low, high)) {
-            out.push([None; 2]);
-            held = Some((low, high));
-        }
-        let slot = out.last_mut().and_then(|e| e.get_mut(usize::from(back)));
-        if slot.is_some_and(|slot| slot.replace((facet, side)).is_some()) {
-            return Err(bad(NOT_MANIFOLD));
-        }
-    }
-    Ok(out)
-}
+pub(super) type Side = (u32, u8);
 
 /// `facets` with a point of its own for each fan of facets joined by edges, and the points they
 /// use, in the order they use them.

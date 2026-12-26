@@ -145,29 +145,18 @@ pub struct MeshCage {
     pub rounds: usize,
 }
 
-/// Why a mesh gave no cage ([`cage_mesh`]).
-#[derive(Clone, Debug, PartialEq)]
-pub enum CageError {
-    /// An edge of the mesh has more than two triangles, or two wound against each other, which
-    /// [`repair_mesh`] may put right.
-    NotManifold,
-    /// Any other refusal, a cancellation included.
-    Failed(Error),
-}
-
 /// A quad control cage whose limit surface follows the mesh `triangles` over `positions`, closed
 /// or open and of any number of parts ([`mesh_cage::cage_of_mesh`]). It runs under the current
 /// cooperative cancellation context and `stop`, which is asked between the steps of the work.
 ///
 /// # Errors
-/// [`CageError`]: an edge of more than two triangles or of two wound against each other; a
-/// malformed or too large mesh, options out of range, and cancellation.
+/// A malformed or too large mesh, options out of range, and cancellation.
 pub fn cage_mesh(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
     options: &CageOptions,
     stop: &dyn Fn() -> bool,
-) -> std::result::Result<MeshCage, CageError> {
+) -> Result<MeshCage> {
     let points: Vec<[f64; 3]> = positions.iter().map(|p| [p.x, p.y, p.z]).collect();
     let ask = || {
         if crate::cancel::is_cancelled() || stop() {
@@ -180,13 +169,10 @@ pub fn cage_mesh(
     let made =
         mesh_cage::cage_of_mesh(&points, triangles, options, &ask).map_err(
             |error| match error {
-                SolidError::InvalidInput { reason, .. } if reason == mesh_cage::NOT_MANIFOLD => {
-                    CageError::NotManifold
-                }
                 SolidError::InvalidInput { reason, .. } => {
-                    CageError::Failed(Error::Mesh(reason.into()))
+                    Error::Mesh(reason.into())
                 }
-                other => CageError::Failed(crate::error::status(other)),
+                other => crate::error::status(other),
             },
         )?;
     Ok(MeshCage {
@@ -205,7 +191,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_mesh_cage_stops_when_asked_and_tells_a_crowded_edge_from_other_refusals() {
+    fn a_mesh_cage_stops_when_asked_and_takes_a_crowded_edge() {
         // A tetrahedron, and three facets on one edge.
         let positions = [
             Vec3::ZERO,
@@ -227,19 +213,16 @@ mod tests {
         assert!(run(&closed, &options, false).is_ok());
         assert_eq!(
             run(&closed, &options, true).unwrap_err(),
-            CageError::Failed(Error::Cancelled)
+            Error::Cancelled
         );
-        assert_eq!(
-            run(&crowded, &options, false).unwrap_err(),
-            CageError::NotManifold
-        );
+        assert!(run(&crowded, &options, false).is_ok());
         let too_many = CageOptions {
             faces: Some(MAX_CAGE_FACES + 1),
             ..options
         };
         assert!(matches!(
             run(&closed, &too_many, false),
-            Err(CageError::Failed(Error::Mesh(_)))
+            Err(Error::Mesh(_))
         ));
     }
 

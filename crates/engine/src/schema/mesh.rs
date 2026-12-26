@@ -52,7 +52,7 @@ pub struct MeshConvertParams {
     /// fins taken out, faces that meet part way along an edge split there, edges of more than two
     /// triangles left with two, every sheet turned outward, holes filled over their own corners,
     /// loose debris taken out. A mesh the repair cannot close is refused, with the edges left; the
-    /// `nurbs` method refuses only one left with edges of more than two triangles.
+    /// `nurbs` method takes the mesh as it is then.
     /// Default: false, the mesh as it is.
     #[serde(default)]
     pub repair: Option<bool>,

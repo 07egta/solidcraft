@@ -68,14 +68,7 @@ impl MeshFit for Solidcore {
     ) -> Result<MeshCage, MeshFitError> {
         let CageOptions { faces, crease_angle, tolerance } = *options;
         let made =
-            mesh_fit::cage_mesh(positions, triangles, &mesh_fit::CageOptions { faces, crease_angle, tolerance }, stop).map_err(
-                |error| match error {
-                    mesh_fit::CageError::NotManifold => {
-                        MeshFitError::NotManifold("an edge of the mesh has more than two triangles, or two wound against each other".into())
-                    }
-                    mesh_fit::CageError::Failed(error) => failed(error),
-                },
-            )?;
+            mesh_fit::cage_mesh(positions, triangles, &mesh_fit::CageOptions { faces, crease_angle, tolerance }, stop).map_err(failed)?;
         let mesh_fit::CageDeviation { mesh_to_surface, surface_to_mesh, rms } = made.deviation;
         Ok(MeshCage {
             points: made.points,

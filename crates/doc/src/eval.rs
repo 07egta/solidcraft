@@ -1822,6 +1822,12 @@ impl ModelState {
         self.net_edits.get(&feature)
     }
 
+    /// How well each face a match `feature` aligned met its target before and after, with the body
+    /// it is on; none for a match that built its face again.
+    pub fn aligned_faces(&self, feature: u64) -> &[AlignedFace] {
+        self.aligns.get(&feature).map_or(&[], Vec::as_slice)
+    }
+
     /// What dogbone `feature` relieved and skipped in this evaluation.
     pub fn dogbone_report(&self, feature: u64) -> Option<&crate::dogbone::DogboneReport> {
         self.dogbones.get(&feature)
@@ -2047,6 +2053,9 @@ pub struct ModelState {
     /// What each Rebuild Surface did (by feature id): each face's nets and certified bound, each
     /// edge's kind, for its result.
     pub(crate) net_edits: BTreeMap<u64, kernel::nets::NetEdited>,
+    /// What each match did that moved its faces' own control points (by feature id), for its
+    /// result.
+    pub(crate) aligns: BTreeMap<u64, Vec<AlignedFace>>,
     /// What each living hinge cut (by feature id), for its result.
     living_hinges: BTreeMap<u64, living_hinge::HingeReport>,
     /// What each Tab and Slot did (by feature id), for its result.
@@ -2282,6 +2291,7 @@ impl ModelState {
             feature_bodies,
             parting_drafts,
             net_edits,
+            aligns,
             tab_slots,
             living_hinges,
             mating,
@@ -2327,6 +2337,7 @@ impl ModelState {
             feature_bodies: feature_bodies.clone(),
             parting_drafts: parting_drafts.clone(),
             net_edits: net_edits.clone(),
+            aligns: aligns.clone(),
             tab_slots: tab_slots.clone(),
             living_hinges: living_hinges.clone(),
             mating: mating.clone(),
@@ -4056,6 +4067,7 @@ impl ModelState {
             + self.modelled_threads.values().map(Vec::len).sum::<usize>() * 192
             + self.construct.len() * 192
             + self.net_edits_bytes()
+            + self.aligns_bytes()
     }
 
     /// The heap the Rebuild Surface reports hold ([`ModelState::net_edits`]): each report's faces
@@ -4072,6 +4084,13 @@ impl ModelState {
                     .saturating_add(64)
             })
             .fold(0, usize::saturating_add)
+    }
+
+    /// The heap the matches' reports hold ([`ModelState::aligns`]), counted in full as the
+    /// rebuilds' are.
+    fn aligns_bytes(&self) -> usize {
+        let one = std::mem::size_of::<AlignedFace>().saturating_add(128);
+        self.aligns.values().map(|r| r.capacity().saturating_mul(one).saturating_add(64)).fold(0, usize::saturating_add)
     }
 
     /// [`ModelState::retained_bytes`] of what this state holds that `before` does not: bodies
@@ -4099,6 +4118,7 @@ impl ModelState {
             + self.modelled_threads.values().map(Vec::len).sum::<usize>() * 192
             + self.construct.len() * 192
             + self.net_edits_bytes()
+            + self.aligns_bytes()
     }
 
     pub fn body(&self, name: &str) -> Option<&ModelBody> {
@@ -31956,12 +31976,15 @@ impl PickFrames {
     }
 }
 
+#[path = "eval_align.rs"]
+mod align;
 #[path = "eval_cable_body.rs"]
 mod cable_body;
 #[path = "model_cache.rs"]
 mod model_cache;
 #[path = "eval_more.rs"]
 mod more;
+pub use align::AlignedFace;
 pub use cable_body::{installation_now, solved_shape, swept_cable_body};
 pub use model_cache::{PendingChecks, SavedModel};
 pub use more::{align_motion, edge_flange_cut_salt};
@@ -33975,7 +33998,7 @@ fn repair_mesh(positions: &[Vec3], triangles: &[[u32; 3]], open: bool) -> Result
         }
     })?;
     let report = &repaired.report;
-    if !(report.closed() || open && report.crowded_edges == 0) {
+    if !(report.closed() || open) {
         if report.shells_sharing_edges {
             return Err(DocError::Invalid(
                 "mesh repair could not close the mesh: closed shells appear to share edges; separate the shells before converting".into(),

@@ -667,19 +667,48 @@ fn the_nurbs_method_keeps_the_parts_of_a_mesh() {
     }
 }
 
-/// An edge of three facets is no edge of a surface: refused with the option that puts it right. A
-/// mesh the repair leaves open is converted all the same.
+/// Meshes that are no clean surface are converted as they are. Cubes of 1000 mm3 touching along an
+/// edge, or over a whole side, are 2000 mm3 of solid; one with facets turned over or listed twice
+/// is the cube. A fin on an edge of a cube stays, as a sheet in a surface body: 600 mm2, and the
+/// fin's 10 x 5 / 2 = 25. With the repair the fin goes.
 #[test]
-fn the_nurbs_method_asks_for_the_repair_of_a_mesh_that_is_no_surface() {
+fn the_nurbs_method_takes_damaged_meshes() {
+    let beside = |x: f64, y: f64| {
+        move |p: &mut Vec<f64>, t: &mut Vec<u32>| {
+            p.extend(p.clone().chunks(3).flat_map(|c| [c[0] + x, c[1] + y, c[2]]));
+            t.extend(t.clone().iter().map(|i| i + 8));
+        }
+    };
+    let turned = |_: &mut Vec<f64>, t: &mut Vec<u32>| {
+        t.swap(1, 2);
+        t.swap(13, 14);
+        t.extend_from_within(6..9);
+    };
+    for (name, mut s, volume_mm3) in [
+        ("along an edge", cube_mesh(beside(10., 10.)), 2000.),
+        ("over a side", cube_mesh(beside(10., 0.)), 2000.),
+        ("turned and repeated", cube_mesh(turned), 1000.),
+        ("inside out", cube_mesh(|_, t| t.chunks_mut(3).for_each(|f| f.swap(1, 2))), 1000.),
+    ] {
+        let reply = run(&mut s, "mesh.convert", json!({"body": "Mesh", "method": "nurbs"}));
+        assert_nurbs_reply(&s, &reply, 0.05);
+        let solid = s.model.state().body("Mesh").unwrap().body.clone();
+        assert!(!solid.is_surface() && solid.validity().is_empty(), "{name}: {:?}", solid.validity());
+        assert!((volume(&mut s) - volume_mm3).abs() < 1e-6, "{name}: {}", volume(&mut s));
+    }
+
     // A fin on the bottom front edge, out to a corner of its own.
-    let mut s = cube_mesh(|p, t| {
+    let fin = |p: &mut Vec<f64>, t: &mut Vec<u32>| {
         p.extend([5., -5., 0.]);
         t.extend([0, 1, 8]);
-    });
-    let before = s.doc.to_json();
-    let refused = s.execute("mesh.convert", &json!({"body": "Mesh", "method": "nurbs"})).unwrap_err().to_string();
-    assert!(refused.contains("more than two triangles") && refused.contains("`repair: true`"), "{refused}");
-    assert_eq!(s.doc.to_json(), before);
+    };
+    let mut s = cube_mesh(fin);
+    run(&mut s, "mesh.convert", json!({"body": "Mesh", "method": "nurbs"}));
+    let made = s.model.state().body("Mesh").unwrap().body.clone();
+    assert!(!made.is_mesh() && made.validity().is_empty(), "{:?}", made.validity());
+    let area = solidcraft_kernel::measure(&made).unwrap().area;
+    assert!((area - 625.).abs() < 1e-6, "{area}");
+    let mut s = cube_mesh(fin);
     run(&mut s, "mesh.convert", json!({"body": "Mesh", "method": "nurbs", "repair": true}));
     assert!((volume(&mut s) - 1000.).abs() < 1e-6, "{}", volume(&mut s));
 

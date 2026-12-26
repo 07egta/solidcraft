@@ -213,6 +213,12 @@ pub struct MeshPatchesResult {
     /// The patches are flat, the mesh's own triangles or pairs of them: no smooth patches could be
     /// sewn over this mesh. `warning` says so too.
     pub flat: bool,
+    /// Gaps of a few missing triangles that were filled first, so that the patches run on over them.
+    pub gaps_filled: usize,
+    /// Ragged boundaries of the mesh that were evened first.
+    pub edges_evened: usize,
+    /// Loose open pieces too small to be a part that were left out.
+    pub specks_left_out: usize,
     /// The patches from the mesh: the larger of `mesh_to_surface` and `surface_to_mesh`, and
     /// `patch_fit`.
     pub deviation: f64,

@@ -7,7 +7,7 @@
 
 use solidcore::mesh_cage;
 pub use solidcore::mesh_cage::{
-    Deviation as CageDeviation, Options as CageOptions, MAX_CAGE_FACES, MIN_CAGE_FACES,
+    Deviation as CageDeviation, Options as CageOptions, Tidied, MAX_CAGE_FACES, MIN_CAGE_FACES,
 };
 use solidcore::mesh_reconstruction::{
     reconstruct_with_diagnostics, ReconstructionError, MAX_TRIANGLES,
@@ -146,6 +146,8 @@ pub struct MeshCage {
     /// Whether it is the mesh's own facets, asked for or because no cage could be laid over the
     /// mesh.
     pub flat: bool,
+    /// The small damage of the mesh that was put right first.
+    pub tidied: Tidied,
 }
 
 /// A quad control cage whose limit surface follows the mesh `triangles` over `positions`, closed
@@ -185,6 +187,7 @@ pub fn cage_mesh(
         within: made.within,
         rounds: made.rounds,
         flat: made.flat,
+        tidied: made.tidied,
     })
 }
 

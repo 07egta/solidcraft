@@ -8,7 +8,9 @@
 
 #[cfg(feature = "mesh-convert")]
 use solidcraft_kernel::api::record::Vec3;
-pub use solidcraft_kernel::mesh_fit::{CageDeviation, CageOptions, FACE_ORDER_VERSION, MAX_CAGE_FACES, MIN_CAGE_FACES, MeshCage, ReconstructionKind};
+pub use solidcraft_kernel::mesh_fit::{
+    CageDeviation, CageOptions, FACE_ORDER_VERSION, MAX_CAGE_FACES, MIN_CAGE_FACES, MeshCage, ReconstructionKind, Tidied,
+};
 #[cfg(feature = "mesh-convert")]
 pub use solidcraft_kernel::mesh_fit::{MeshFitError, MeshReconstruction, MeshRepair, MeshRepairReport as RepairReport};
 

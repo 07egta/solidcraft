@@ -486,6 +486,9 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             surface_to_mesh: made.surface_to_mesh,
             patch_fit: made.patch_fit,
             flat: made.flat,
+            gaps_filled: made.tidied.gaps,
+            edges_evened: made.tidied.rims,
+            specks_left_out: made.tidied.specks,
             deviation: made.deviation(),
             within_tolerance: made.within_tolerance(),
         };

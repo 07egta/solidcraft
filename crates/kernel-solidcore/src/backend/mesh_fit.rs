@@ -6,7 +6,7 @@ use solidcore_ops::mesh_fit;
 use solidcore_record::Vec3;
 use solidcraft_kernel_api::MeshFit;
 use solidcraft_kernel_api::mesh_fit::{
-    self as api, CageDeviation, CageOptions, MeshCage, MeshFitError, MeshReconstruction, MeshRepair, MeshRepairReport, ReconstructionKind,
+    self as api, CageDeviation, CageOptions, MeshCage, MeshFitError, MeshReconstruction, MeshRepair, MeshRepairReport, ReconstructionKind, Tidied,
 };
 
 use super::Solidcore;
@@ -70,6 +70,7 @@ impl MeshFit for Solidcore {
         let made =
             mesh_fit::cage_mesh(positions, triangles, &mesh_fit::CageOptions { faces, crease_angle, tolerance, flat }, stop).map_err(failed)?;
         let mesh_fit::CageDeviation { mesh_to_surface, surface_to_mesh, rms } = made.deviation;
+        let mesh_fit::Tidied { specks, gaps, rims } = made.tidied;
         Ok(MeshCage {
             points: made.points,
             faces: made.faces,
@@ -79,6 +80,7 @@ impl MeshFit for Solidcore {
             within: made.within,
             rounds: made.rounds,
             flat: made.flat,
+            tidied: Tidied { specks, gaps, rims },
         })
     }
 }

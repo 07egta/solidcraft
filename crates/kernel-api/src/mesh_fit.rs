@@ -105,6 +105,18 @@ pub const MIN_CAGE_FACES: usize = 6;
 /// The most faces a cage made from a mesh has.
 pub const MAX_CAGE_FACES: usize = 6_000;
 
+/// The small damage of a mesh put right before a cage is laid over it, that would show in smooth
+/// patches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tidied {
+    /// Loose open pieces too small to be a part, left out.
+    pub specks: usize,
+    /// Gaps of a few missing triangles, filled.
+    pub gaps: usize,
+    /// Ragged boundaries, evened.
+    pub rims: usize,
+}
+
 /// What a cage made from a mesh ([`MeshFit::cage_mesh`]) is made to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CageOptions {
@@ -152,6 +164,9 @@ pub struct MeshCage {
     /// Whether it is the mesh's own facets, asked for ([`CageOptions::flat`]) or because no cage
     /// could be laid over the mesh.
     pub flat: bool,
+    /// The small damage of the mesh that was put right first: the deviation is that from the mesh
+    /// so tidied.
+    pub tidied: Tidied,
 }
 
 /// Why a kernel gave no fitted or repaired mesh ([`MeshFit`]), in the kernel's own words.

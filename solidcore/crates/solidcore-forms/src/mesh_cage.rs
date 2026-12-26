@@ -4,6 +4,7 @@
 //!
 //! 1. [`source`] welds the mesh, joins its facets ([`pairing`]) and finds its parts, open boundaries and creases (an edge whose
 //!    two facets turn by more than the crease angle).
+//!    Small damage that would show in the patches is put right ([`tidy`]).
 //! 2. [`layout`] lays out about the asked number of faces over it, mostly quads, with the creases
 //!    and boundaries along cage edges.
 //! 3. [`fit`] moves the cage's points until its limit surface follows the mesh, makes faces whose
@@ -27,8 +28,10 @@ mod flat;
 pub mod layout;
 mod pairing;
 pub mod source;
+mod tidy;
 
 pub use source::SourceMesh;
+pub use tidy::Tidied;
 
 const OPERATION: &str = "form mesh cage";
 
@@ -97,12 +100,16 @@ pub struct MeshCage {
     /// Whether it is the mesh's own facets, asked for ([`Options::flat`]) or because no cage could
     /// be laid over the mesh.
     pub flat: bool,
+    /// The small damage of the mesh that was put right first. The deviation is that from the mesh
+    /// so tidied.
+    pub tidied: Tidied,
 }
 
 /// The cage of `positions` and `triangles` (each three indices of `positions`) made to
 /// `options`. A mesh of several parts gives one cage of as many parts; an open mesh an open cage,
 /// its boundary along the mesh's. Facets wound against each other, listed twice or more than two on
-/// an edge are taken as they are: which of them join is chosen, and no point moves.
+/// an edge are taken as they are: which of them join is chosen. Small damage is put right first
+/// ([`Tidied`]): gaps of a few missing facets, ragged boundaries, loose specks.
 ///
 /// # Errors
 /// `InvalidInput` for a mesh with no triangles or more than [`MAX_SOURCE_TRIANGLES`], an index past
@@ -115,8 +122,9 @@ pub fn cage_of_mesh(
 ) -> Result<MeshCage> {
     options.check()?;
     let source = SourceMesh::new(positions, triangles, options.crease_angle, ask)?;
+    let (source, tidied) = tidy::tidied(source, options.crease_angle, ask)?;
     if options.flat {
-        return flat_cage(&source, options, ask);
+        return flat_cage(&source, options, tidied, ask);
     }
     let mut faces = options
         .faces
@@ -148,6 +156,7 @@ pub fn cage_of_mesh(
                 within,
                 rounds,
                 flat: false,
+                tidied,
             });
         }
         let more = faces.saturating_mul(2).min(MAX_CAGE_FACES);
@@ -158,14 +167,19 @@ pub fn cage_of_mesh(
         faces = more;
     }
     let Some(mut made) = best else {
-        return flat_cage(&source, options, ask);
+        return flat_cage(&source, options, tidied, ask);
     };
     made.rounds = rounds;
     Ok(made)
 }
 
 /// The cage of the source's own facets.
-fn flat_cage(source: &SourceMesh, options: &Options, ask: Ask<'_>) -> Result<MeshCage> {
+fn flat_cage(
+    source: &SourceMesh,
+    options: &Options,
+    tidied: Tidied,
+    ask: Ask<'_>,
+) -> Result<MeshCage> {
     let cage = flat::flat(source, options.tolerance, ask)?;
     let deviation = fit::apart(source, &cage, ask)?;
     Ok(MeshCage {
@@ -174,6 +188,7 @@ fn flat_cage(source: &SourceMesh, options: &Options, ask: Ask<'_>) -> Result<Mes
         within: deviation.max() <= options.tolerance,
         rounds: 1,
         flat: true,
+        tidied,
     })
 }
 

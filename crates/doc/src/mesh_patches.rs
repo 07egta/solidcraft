@@ -5,7 +5,7 @@
 //! stops on Cancel at the next step of either.
 
 use solidcraft_feature_forms::{Cage, EdgeCrease, VertexCrease};
-pub use solidcraft_feature_mesh_fit::ops::mesh::{CageOptions, MAX_CAGE_FACES, MIN_CAGE_FACES, MeshCage};
+pub use solidcraft_feature_mesh_fit::ops::mesh::{CageOptions, MAX_CAGE_FACES, MIN_CAGE_FACES, MeshCage, Tidied};
 use solidcraft_kernel::api::Vec3;
 use solidcraft_kernel::{Body, KernelError};
 
@@ -40,6 +40,9 @@ pub struct MeshPatches {
     pub tolerance: f64,
     /// The patches are the mesh's own facets: no smooth ones could be laid over it or sewn.
     pub flat: bool,
+    /// The small damage of the mesh that was put right first. The distances are those from the mesh
+    /// so tidied.
+    pub tidied: Tidied,
 }
 
 impl MeshPatches {
@@ -56,15 +59,14 @@ impl MeshPatches {
         self.deviation() <= self.tolerance
     }
 
-    /// What the feature says when the patches are flat or the tolerance was not reached: how far
+    /// What the feature says when the mesh was tidied, the patches are flat or the tolerance was not reached: how far
     /// they are, and what to change. `faces` is the number of patches asked for.
     pub(crate) fn warning(&self, faces: Option<usize>) -> Option<String> {
         let flat = self.flat.then(|| {
             "no smooth patches could be sewn over this mesh, so its own facets were made into flat ones: repair the mesh first (`repair`), or ask for another number of patches (`faces`)"
                 .to_owned()
         });
-        let far = self.too_far(faces);
-        let all: Vec<String> = flat.into_iter().chain(far).collect();
+        let all: Vec<String> = tidied_words(self.tidied).into_iter().chain(flat).chain(self.too_far(faces)).collect();
         (!all.is_empty()).then(|| all.join("; "))
     }
 
@@ -84,6 +86,20 @@ impl MeshPatches {
             self.tolerance
         ))
     }
+}
+
+/// What was put right in a mesh before it was covered, in words.
+fn tidied_words(Tidied { specks, gaps, rims }: Tidied) -> Option<String> {
+    let counted = |n: usize, one: &str, many: &str| (n > 0).then(|| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") });
+    let done: Vec<String> = [
+        counted(gaps, "small gap filled", "small gaps filled"),
+        counted(rims, "ragged edge evened", "ragged edges evened"),
+        counted(specks, "loose speck left out", "loose specks left out"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!done.is_empty()).then(|| format!("the mesh was tidied for smooth patches: {}", done.join(", ")))
 }
 
 /// `length` (mm) to three figures, rounded up so that the number shown is never too small.
@@ -232,6 +248,7 @@ fn sewn(made: MeshCage, tolerance: f64) -> Result<(Body, MeshPatches)> {
         patch_fit: report.sampled_deviation_mm,
         tolerance,
         flat: made.flat,
+        tidied: made.tidied,
     };
     Ok((body, patches))
 }
@@ -254,8 +271,16 @@ mod tests {
     /// 0.04 mm to the surface and 0.03 mm back, with patches 0.02 mm from it: 0.06 mm.
     #[test]
     fn the_whole_distance_is_judged_against_the_tolerance_and_the_warning_says_what_to_change() {
-        let made =
-            MeshPatches { patches: 6, cage_faces: 6, mesh_to_surface: 0.04, surface_to_mesh: 0.03, patch_fit: 0.02, tolerance: 0.05, flat: false };
+        let made = MeshPatches {
+            patches: 6,
+            cage_faces: 6,
+            mesh_to_surface: 0.04,
+            surface_to_mesh: 0.03,
+            patch_fit: 0.02,
+            tolerance: 0.05,
+            flat: false,
+            tidied: Tidied::default(),
+        };
         assert!((made.deviation() - 0.06).abs() < 1e-15);
         assert!(!made.within_tolerance());
         let few = made.warning(Some(6)).unwrap();
@@ -263,6 +288,8 @@ mod tests {
         let most = made.warning(None).unwrap();
         assert!(!most.contains("`faces`") && most.contains("larger tolerance"), "{most}");
         assert_eq!(MeshPatches { tolerance: 0.07, ..made.clone() }.warning(Some(6)), None);
+        let tidy = MeshPatches { tolerance: 0.07, tidied: Tidied { specks: 0, gaps: 2, rims: 1 }, ..made.clone() }.warning(None).unwrap();
+        assert_eq!(tidy, "the mesh was tidied for smooth patches: 2 small gaps filled, 1 ragged edge evened");
         // Flat patches are said to be flat even where they are close enough.
         let flat = MeshPatches { tolerance: 0.07, flat: true, ..made }.warning(None).unwrap();
         assert!(flat.contains("its own facets") && !flat.contains("measured"), "{flat}");

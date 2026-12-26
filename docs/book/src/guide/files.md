@@ -359,7 +359,10 @@ the repair cannot close is refused, naming the edges left.
 The NURBS method takes damaged meshes with or without the repair, up to two million triangles.
 Triangles wound the wrong way are turned over and repeated ones counted once. Where more than two
 triangles meet at an edge, it joins those that enclose the inside of the mesh and leaves any other
-as an open edge. Holes stay open unless the repair fills them.
+as an open edge. Small damage that would spoil smooth patches is put right first: gaps where a few
+triangles are missing are filled, the ragged edge of a scan is evened, and loose specks are left
+out. The feature's warning counts them, and the distances are those from the mesh so tidied. Larger
+openings, and those cut into a face, stay open unless the repair fills them.
 
 To convert a standalone STL file without adding it to the open design, use
 `file.stl_to_step` with `input` and `output` paths. It imports the STL into a temporary design,

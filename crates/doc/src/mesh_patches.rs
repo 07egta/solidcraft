@@ -132,7 +132,8 @@ fn overall(stage: Stage, asked: usize) -> usize {
         Stage::Patches => (600, 200),
         Stage::Body => (800, 200),
     };
-    start + share.saturating_mul(asked).checked_div(asked.saturating_add(200)).unwrap_or(share)
+    // (from what is left of the share, so that no number of steps is too many to multiply)
+    start + share - (share * 200).checked_div(asked.saturating_add(200)).unwrap_or(0)
 }
 
 /// The watch over the work of one call: each `ask` moves the bar and answers whether to stop.

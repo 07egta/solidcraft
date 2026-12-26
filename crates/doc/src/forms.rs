@@ -318,7 +318,9 @@ pub(crate) fn convert_closest(
         }
         let budgets = [tolerance * 0.25, tolerance, tolerance * 10.0, 1.0].map(|budget| budget.min(1.0));
         let made = budgets.into_iter().find_map(|budget| crate::kernel::mended_nurbs_sheet(patch, sheet, budget).ok());
-        if let Some(Some((parts, deviation))) = made {
+        // One left as it is would be refused again.
+        let Some(made) = made else { return Err(refused) };
+        if let Some((parts, deviation)) = made {
             *sheet = parts;
             mended = true;
             mended_deviation = mended_deviation.max(deviation);

@@ -46,6 +46,17 @@ pub fn fitted_nurbs_sheet(surface: &NurbsSurface, tolerance: f64) -> Result<(Bod
     recharted(surface, &[wire], tolerance, body)
 }
 
+/// The `sheet` of `surface` made again in parts, for one that folds inside or along its rim and so
+/// fails the check a sewn body must pass: cut along the surface's own curves, and a part that still
+/// fails fitted on its exact rim. `None` where the sheet passes. The distance is as
+/// [`fitted_nurbs_sheet`]'s.
+pub fn mended_nurbs_sheet(surface: &NurbsSurface, sheet: &Body, tolerance: f64) -> Result<Option<(Body, f64)>> {
+    if !tolerance.is_finite() || !(0.0..=1.0).contains(&tolerance) {
+        return Err(KernelError::Invalid("the subdivision chart error budget must be finite and 0..1 mm".into()));
+    }
+    crate::fill::mended(surface, sheet, tolerance)
+}
+
 /// [`fitted_nurbs_sheet`] for a trimmed region of the source tensor patch.
 pub fn fitted_nurbs_region_sheet(surface: &NurbsSurface, boundaries: &[Vec<[f64; 2]>], tolerance: f64) -> Result<(Body, f64)> {
     let body = nurbs_region_sheet(surface, boundaries)?;

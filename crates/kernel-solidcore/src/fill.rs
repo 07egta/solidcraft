@@ -46,6 +46,14 @@ pub(crate) fn rechart_tensor(
     rechart_tensor_at_depth(body, source, wires, tolerance, 0)
 }
 
+/// See [`crate::mended_nurbs_sheet`].
+pub(crate) fn mended(source: &solidcraft_geom::bspline::NurbsSurface, sheet: &Body, tolerance: f64) -> Result<Option<(Body, f64)>> {
+    if checked_rechart(sheet).is_ok() {
+        return Ok(None);
+    }
+    partition_tensor(source, tolerance, 0, source.domain()).map(Some)
+}
+
 fn rechart_tensor_at_depth(
     body: &Body,
     source: &solidcraft_geom::bspline::NurbsSurface,

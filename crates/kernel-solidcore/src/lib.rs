@@ -899,7 +899,7 @@ pub use topo::running_on_vertices;
 pub use topo::seam_flags;
 pub use topo::whole_edge;
 pub use tspline::fitted_nurbs_region_sheet;
-pub use tspline::fitted_nurbs_sheet;
+pub use tspline::{fitted_nurbs_sheet, mended_nurbs_sheet};
 pub use tspline::nurbs_region_sheet;
 pub use tspline::nurbs_region_sheet_with_planar_support;
 pub use tspline::nurbs_sheet;

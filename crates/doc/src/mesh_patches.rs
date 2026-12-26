@@ -188,7 +188,33 @@ pub(crate) fn convert(positions: &[Vec3], triangles: &[[u32; 3]], options: &Cage
     if !TOLERANCE.contains(&tolerance) {
         return Err(DocError::Invalid(format!("the NURBS method takes a tolerance of 0.000001 to 1 mm, not {tolerance} mm")));
     }
-    let made = cage(positions, triangles, &CageOptions { tolerance: tolerance * CAGE_SHARE, ..*options })?;
+    let options = CageOptions { tolerance: tolerance * CAGE_SHARE, ..*options };
+    let first = cage(positions, triangles, &options)?;
+    let laid = first.faces.len();
+    let refused = match sewn(first, tolerance) {
+        Ok(made) => return Ok(made),
+        Err(refused) => refused,
+    };
+    // Cages of other numbers of faces lay the patches out elsewhere, where they may not fold.
+    for (more, over) in OTHER_LAYOUTS {
+        if stopped() {
+            break;
+        }
+        let faces = (laid * more / over).clamp(MIN_CAGE_FACES, MAX_CAGE_FACES);
+        let tried = cage(positions, triangles, &CageOptions { faces: Some(faces), ..options });
+        if let Ok(made) = tried.and_then(|cage| sewn(cage, tolerance)) {
+            return Ok(made);
+        }
+    }
+    Err(unless_stopped(refused))
+}
+
+/// The other numbers of faces a cage is tried with when the patches of the first make no body, over
+/// that one's.
+const OTHER_LAYOUTS: [(usize, usize); 3] = [(3, 2), (2, 3), (9, 4)];
+
+/// The patches of the cage `made`, sewn.
+fn sewn(made: MeshCage, tolerance: f64) -> Result<(Body, MeshPatches)> {
     let from_mesh = made.deviation.mesh_to_surface.max(made.deviation.surface_to_mesh);
     // What the cage left of the tolerance; at least the patches' own share, so that a cage past
     // it does not ask for patches closer than its own distance is worth.

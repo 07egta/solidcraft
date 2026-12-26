@@ -280,8 +280,9 @@ pub(crate) fn convert_with(definition: &Definition, tolerance: f64, stars: StarF
 }
 /// [`convert`] of a Form that is only a cage, never refused for the distance of its patches from
 /// the cage's limit surface: where that cannot be brought within `tolerance`, they are the closest
-/// found and the report says how far they are. `stop` is asked through the fit, and `sewing` from
-/// when the patches are fitted.
+/// found and the report says how far they are. Where the patches do not sew, those that fold are
+/// made again in parts. `stop` is asked through the fit, and `sewing` from when the patches are
+/// fitted.
 pub(crate) fn convert_closest(
     definition: &Definition,
     tolerance: f64,
@@ -305,7 +306,29 @@ pub(crate) fn convert_closest(
     if sewing() {
         return Err(stopped());
     }
-    sewn(definition, &FittedSource { fit, sheets, trimmed_roots: false, quad_caps: Vec::new() }, None)
+    let mut source = FittedSource { fit, sheets, trimmed_roots: false, quad_caps: Vec::new() };
+    let refused = match sewn(definition, &source, None) {
+        Err(refused) => refused,
+        made => return made,
+    };
+    let (mut mended, mut mended_deviation) = (false, 0.0_f64);
+    for (patch, sheet) in source.fit.patches.iter().zip(&mut source.sheets) {
+        if sewing() {
+            return Err(stopped());
+        }
+        let budgets = [tolerance * 0.25, tolerance, tolerance * 10.0, 1.0].map(|budget| budget.min(1.0));
+        let made = budgets.into_iter().find_map(|budget| crate::kernel::mended_nurbs_sheet(patch, sheet, budget).ok());
+        if let Some(Some((parts, deviation))) = made {
+            *sheet = parts;
+            mended = true;
+            mended_deviation = mended_deviation.max(deviation);
+        }
+    }
+    if !mended {
+        return Err(refused);
+    }
+    source.fit.sampled_deviation += mended_deviation;
+    sewn(definition, &source, None)
 }
 /// One patch as a sheet, on another chart where its own is singular at a corner: the closest one
 /// found, looked for within `budget` first and then ever farther.

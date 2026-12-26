@@ -2290,6 +2290,14 @@ pub fn fitted_nurbs_sheet<S: ?Sized>(_surface: &S, _tolerance: f64) -> Result<(B
     refused("fitted nurbs sheet")
 }
 
+/// A [`fitted_nurbs_sheet`] that fails its own check, made again in parts.
+///
+/// # Errors
+/// Always, in the stub build.
+pub fn mended_nurbs_sheet<S: ?Sized>(_surface: &S, _sheet: &Body, _tolerance: f64) -> Result<Option<(Body, f64)>> {
+    refused("mended nurbs sheet")
+}
+
 /// [`fitted_nurbs_sheet`] for the region of the surface inside closed straight wires in its
 /// parameter plane.
 ///

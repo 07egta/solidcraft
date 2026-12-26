@@ -115,6 +115,9 @@ pub struct CageOptions {
     pub crease_angle: f64,
     /// How far the limit surface and the mesh may be apart (mm).
     pub tolerance: f64,
+    /// The cage is the mesh's own facets, its limit surface flat faces: for a mesh whose smooth
+    /// patches make no body.
+    pub flat: bool,
 }
 
 /// How far a cage's limit surface and its mesh are apart (mm), at the samples measured.

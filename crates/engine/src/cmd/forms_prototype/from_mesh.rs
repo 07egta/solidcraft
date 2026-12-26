@@ -53,7 +53,7 @@ pub(super) fn from_mesh(s: &mut Session, p: &Value) -> Result<Value> {
     let state = crate::doc::state_in_frame(&s.doc, &state, owner)?;
     let source = state.body(&body).ok_or_else(|| bad(cmd, format!("no body `{body}`")))?;
     let (positions, triangles) = source.body.triangle_mesh().ok_or_else(|| bad(cmd, "select a mesh body"))?;
-    let made = mesh_patches::cage(positions, triangles, &CageOptions { faces, crease_angle, tolerance })?;
+    let made = mesh_patches::cage(positions, triangles, &CageOptions { faces, crease_angle, tolerance, flat: false })?;
     let deviation = made.deviation.mesh_to_surface.max(made.deviation.surface_to_mesh);
     let reply = params::FromMeshReply {
         active: true,

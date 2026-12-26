@@ -307,7 +307,7 @@ pub(crate) fn convert_closest(
         return Err(stopped());
     }
     let mut source = FittedSource { fit, sheets, trimmed_roots: false, quad_caps: Vec::new() };
-    let refused = match sewn(definition, &source, None) {
+    let refused = match sewn(definition, &source, None, false) {
         Err(refused) => refused,
         made => return made,
     };
@@ -330,7 +330,7 @@ pub(crate) fn convert_closest(
         return Err(refused);
     }
     source.fit.sampled_deviation += mended_deviation;
-    sewn(definition, &source, None)
+    sewn(definition, &source, None, false)
 }
 /// One patch as a sheet, on another chart where its own is singular at a corner: the closest one
 /// found, looked for within `budget` first and then ever farther.
@@ -419,15 +419,16 @@ fn convert_source_with_preview(
     };
     #[cfg(test)]
     solidcraft_geom::note!("Forms fit ({} patches): {:?}", source.fit.patches.len(), timing.elapsed());
-    let (body, report) = sewn(definition, &source, prepared)?;
+    let (body, report) = sewn(definition, &source, prepared, true)?;
     Ok((body, report, source))
 }
 /// The body of a Form's fitted sheets, placed: `prepared` (a body sewn already, its faces' owners
-/// and its sampled distance) or the sheets sewn.
+/// and its sampled distance) or the sheets sewn, their faces' owners found if `owned`.
 fn sewn(
     definition: &Definition,
     source: &FittedSource,
     prepared: Option<(crate::kernel::Body, Vec<usize>, f64)>,
+    owned: bool,
 ) -> Result<(crate::kernel::Body, ConversionReport)> {
     #[cfg(test)]
     let timing = std::time::Instant::now();
@@ -442,7 +443,8 @@ fn sewn(
         Some(preview) => preview,
         None => {
             let body = crate::kernel::stitch(&sheets.iter().collect::<Vec<_>>(), 1e-7)?;
-            let owners = stitched_roots(&body, sheets, &sheet_roots)?;
+            // Nothing asks for the faces' owners in a conversion that keeps none.
+            let owners = if owned { stitched_roots(&body, sheets, &sheet_roots)? } else { Vec::new() };
             (body, owners, fit.sampled_deviation)
         }
     };
@@ -483,7 +485,7 @@ fn sewn(
         ConversionReport {
             sampled_deviation_mm: sampled_deviation,
             subdivision_level: fit.subdivision_level,
-            patches: patch_roots.len(),
+            patches: body.face_count(),
             root_surfaces: fit.patches.len() + quad_caps.len(),
             trimmed_roots: *trimmed_roots,
             patch_roots,

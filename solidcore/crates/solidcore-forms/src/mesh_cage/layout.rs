@@ -395,6 +395,32 @@ pub fn lay_out(source: &SourceMesh, faces: usize, ask: Ask<'_>) -> Result<Contro
         .ok_or_else(|| bad("the mesh has too many parts, holes or creases for a cage"))
 }
 
+/// `source` with its short edges joined until it has no more than about `most` facets: its points
+/// and facets.
+///
+/// # Errors
+/// `ask`'s.
+pub(super) fn coarse(
+    source: &SourceMesh,
+    most: usize,
+    ask: Ask<'_>,
+) -> Result<(Vec<Vec3>, Vec<[usize; 3]>)> {
+    let curves = Curves::of(source);
+    // an even triangle of side s has an area of about 0.43 s²
+    let mut size = (source.area / (0.43 * most as f64)).sqrt();
+    let mut net = Net::of(source, &curves, size);
+    for _ in 0..TRIES {
+        net.coarsen(ask)?;
+        if net.tri.facets().count() <= most {
+            break;
+        }
+        size *= 1.5;
+        net.sizes = vec![size; net.points.len()];
+    }
+    let facets = net.tri.facets().map(|f| net.tri.corners(f)).collect();
+    Ok((net.points, facets))
+}
+
 /// The quads of a grid of about `count` squares over `source`, or the net they were to be paired
 /// from where not all of it could be.
 fn quads_of<'a>(

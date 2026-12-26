@@ -66,9 +66,9 @@ impl MeshFit for Solidcore {
         options: &CageOptions,
         stop: &dyn Fn() -> bool,
     ) -> Result<MeshCage, MeshFitError> {
-        let CageOptions { faces, crease_angle, tolerance } = *options;
+        let CageOptions { faces, crease_angle, tolerance, flat } = *options;
         let made =
-            mesh_fit::cage_mesh(positions, triangles, &mesh_fit::CageOptions { faces, crease_angle, tolerance }, stop).map_err(failed)?;
+            mesh_fit::cage_mesh(positions, triangles, &mesh_fit::CageOptions { faces, crease_angle, tolerance, flat }, stop).map_err(failed)?;
         let mesh_fit::CageDeviation { mesh_to_surface, surface_to_mesh, rms } = made.deviation;
         Ok(MeshCage {
             points: made.points,

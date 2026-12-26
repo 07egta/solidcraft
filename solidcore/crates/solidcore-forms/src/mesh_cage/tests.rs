@@ -10,6 +10,7 @@ fn made(positions: &[[f64; 3]], triangles: &[[u32; 3]]) -> (MeshCage, usize) {
         faces: Some(24),
         crease_angle: 0.5,
         tolerance: 0.1,
+        flat: false,
     };
     let made = cage_of_mesh(positions, triangles, &options, &go()).unwrap();
     let mut edges: BTreeMap<[usize; 2], usize> = BTreeMap::new();

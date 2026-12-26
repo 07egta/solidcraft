@@ -179,7 +179,8 @@ pub fn form(cage: &MeshCage) -> Definition {
 }
 
 /// The mesh `triangles` over `positions` as sewn NURBS patches: a solid (of as many lumps as the
-/// mesh has parts) where it is closed, else a surface body.
+/// mesh has parts) where it is closed, else a surface body. Where the smooth patches make no body,
+/// the mesh's own facets are the patches.
 ///
 /// # Errors
 /// [`cage`]'s, a tolerance out of [`TOLERANCE`], and patches that sew into no valid body.
@@ -189,29 +190,11 @@ pub(crate) fn convert(positions: &[Vec3], triangles: &[[u32; 3]], options: &Cage
         return Err(DocError::Invalid(format!("the NURBS method takes a tolerance of 0.000001 to 1 mm, not {tolerance} mm")));
     }
     let options = CageOptions { tolerance: tolerance * CAGE_SHARE, ..*options };
-    let first = cage(positions, triangles, &options)?;
-    let laid = first.faces.len();
-    let refused = match sewn(first, tolerance) {
-        Ok(made) => return Ok(made),
-        Err(refused) => refused,
-    };
-    // Cages of other numbers of faces lay the patches out elsewhere, where they may not fold.
-    for (more, over) in OTHER_LAYOUTS {
-        if stopped() {
-            break;
-        }
-        let faces = (laid * more / over).clamp(MIN_CAGE_FACES, MAX_CAGE_FACES);
-        let tried = cage(positions, triangles, &CageOptions { faces: Some(faces), ..options });
-        if let Ok(made) = tried.and_then(|cage| sewn(cage, tolerance)) {
-            return Ok(made);
-        }
+    match sewn(cage(positions, triangles, &options)?, tolerance) {
+        Err(_) if !options.flat && !stopped() => sewn(cage(positions, triangles, &CageOptions { flat: true, ..options })?, tolerance),
+        made => made.map_err(unless_stopped),
     }
-    Err(unless_stopped(refused))
 }
-
-/// The other numbers of faces a cage is tried with when the patches of the first make no body, over
-/// that one's.
-const OTHER_LAYOUTS: [(usize, usize); 3] = [(3, 2), (2, 3), (9, 4)];
 
 /// The patches of the cage `made`, sewn.
 fn sewn(made: MeshCage, tolerance: f64) -> Result<(Body, MeshPatches)> {
@@ -273,7 +256,7 @@ mod tests {
             .map(|[x, y, z]| Vec3::new(x, y, z));
         let triangles =
             [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
-        convert(&positions, &triangles, &CageOptions { faces: Some(12), crease_angle: DEFAULT_CREASE_ANGLE, tolerance: 0.05 })
+        convert(&positions, &triangles, &CageOptions { faces: Some(12), crease_angle: DEFAULT_CREASE_ANGLE, tolerance: 0.05, flat: false })
     }
 
     /// Cancel stops the work in each of its stages, and what comes back is a cancelled kernel step,

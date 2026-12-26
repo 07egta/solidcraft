@@ -25,11 +25,14 @@ mod net;
 mod patches;
 mod solve;
 mod targets;
+mod unfold;
 
 use net::{at, Net, Refined};
 use patches::{evaluate, hinted, Patches};
 use solve::{Between, Fairness, Problem};
 use targets::{facet_samples, unit, FacetSample, Features, Follows, Pull, ASK_EVERY};
+
+pub(super) use unfold::unfolded;
 
 /// The most sides the faces of a cage have together: twice what a cage of quads of
 /// [`super::MAX_CAGE_FACES`] has.
@@ -109,6 +112,17 @@ pub fn fit(
     cage.points = work.rounds(&cage.points, tolerance, ask)?;
     let deviation = measure::measure(source, &refined, &cage.points, ask)?;
     Ok((cage, deviation))
+}
+
+/// How far the limit surface of `cage`, its points where they are, and `source` are apart, as
+/// [`fit`] measures it.
+///
+/// # Errors
+/// [`fit`]'s for a cage the subdivision rules do not take; `ask`'s.
+pub(super) fn apart(source: &SourceMesh, cage: &ControlCage, ask: Ask<'_>) -> Result<Deviation> {
+    cage.step(&cage.links()?)?;
+    let refined = Refined::new(&Net::of(cage)?, 2, ask)?;
+    measure::measure(source, &refined, &cage.points, ask)
 }
 
 /// What stays the same from round to round.

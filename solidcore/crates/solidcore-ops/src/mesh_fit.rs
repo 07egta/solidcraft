@@ -169,9 +169,7 @@ pub fn cage_mesh(
     let made =
         mesh_cage::cage_of_mesh(&points, triangles, options, &ask).map_err(
             |error| match error {
-                SolidError::InvalidInput { reason, .. } => {
-                    Error::Mesh(reason.into())
-                }
+                SolidError::InvalidInput { reason, .. } => Error::Mesh(reason.into()),
                 other => crate::error::status(other),
             },
         )?;
@@ -206,15 +204,13 @@ mod tests {
             faces: Some(MIN_CAGE_FACES),
             crease_angle: 0.5,
             tolerance: 0.1,
+            flat: false,
         };
         let run = |triangles: &[[u32; 3]], options: &CageOptions, stop: bool| {
             cage_mesh(&positions, triangles, options, &|| stop)
         };
         assert!(run(&closed, &options, false).is_ok());
-        assert_eq!(
-            run(&closed, &options, true).unwrap_err(),
-            Error::Cancelled
-        );
+        assert_eq!(run(&closed, &options, true).unwrap_err(), Error::Cancelled);
         assert!(run(&crowded, &options, false).is_ok());
         let too_many = CageOptions {
             faces: Some(MAX_CAGE_FACES + 1),

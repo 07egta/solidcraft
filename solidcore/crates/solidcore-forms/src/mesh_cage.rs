@@ -6,11 +6,12 @@
 //!    two facets turn by more than the crease angle).
 //! 2. [`layout`] lays out about the asked number of faces over it, mostly quads, with the creases
 //!    and boundaries along cage edges.
-//! 3. [`fit`] moves the cage's points until its limit surface follows the mesh, and measures how
-//!    far the two are apart, both ways.
+//! 3. [`fit`] moves the cage's points until its limit surface follows the mesh, makes faces whose
+//!    patches fold flat, and measures how far the two are apart, both ways.
 //!
 //! [`cage_of_mesh`] runs them, with more faces each round, until the limit surface is within the
-//! tolerance or the cage has as many faces as it may. The distances are measured at samples of
+//! tolerance or the cage has as many faces as it may. A mesh no cage can be laid over gets one of
+//! its own facets ([`flat`]). The distances are measured at samples of
 //! both surfaces: they are not certified bounds.
 //!
 //! Upstream: none.
@@ -22,6 +23,7 @@ use solidcore_kernel::{Result, SolidError};
 use crate::form_limit::ControlCage;
 
 pub mod fit;
+mod flat;
 pub mod layout;
 mod pairing;
 pub mod source;
@@ -56,6 +58,9 @@ pub struct Options {
     pub crease_angle: f64,
     /// How far the limit surface and the mesh may be apart, model units.
     pub tolerance: f64,
+    /// The cage is the mesh's own facets, its limit surface flat faces: for a mesh whose smooth
+    /// patches make no body.
+    pub flat: bool,
 }
 
 /// How far a cage's limit surface and its mesh are apart, model units, at the samples measured.
@@ -107,19 +112,36 @@ pub fn cage_of_mesh(
 ) -> Result<MeshCage> {
     options.check()?;
     let source = SourceMesh::new(positions, triangles, options.crease_angle, ask)?;
+    if options.flat {
+        return flat_cage(&source, options, ask);
+    }
     let mut faces = options
         .faces
         .unwrap_or_else(|| layout::first_faces(&source, options.tolerance))
         .clamp(MIN_CAGE_FACES, MAX_CAGE_FACES);
     let mut best: Option<MeshCage> = None;
     let mut rounds = 0;
+    let mut stale = 0;
     loop {
         ask()?;
         rounds += 1;
-        let laid = layout::lay_out(&source, faces, ask)?;
-        let count = laid.faces.len();
-        let (cage, deviation) = fit::fit(&source, laid, options.tolerance, ask)?;
+        let fitted = layout::lay_out(&source, faces, ask).and_then(|laid| {
+            let count = laid.faces.len();
+            let (cage, deviation) = fit::fit(&source, laid, options.tolerance, ask)?;
+            Ok((count, fit::unfolded(&source, cage, deviation, ask)?))
+        });
+        let (count, (cage, deviation)) = match fitted {
+            Ok(fitted) => fitted,
+            Err(SolidError::InvalidInput { .. }) => break,
+            Err(error) => return Err(error),
+        };
         let within = deviation.max() <= options.tolerance;
+        let held = best.as_ref().map(|held| held.deviation.max());
+        stale = if held.is_some_and(|held| deviation.max() > 0.9 * held) {
+            stale + 1
+        } else {
+            0
+        };
         if best
             .as_ref()
             .is_none_or(|held| deviation.max() < held.deviation.max())
@@ -133,14 +155,32 @@ pub fn cage_of_mesh(
         }
         let more = faces.saturating_mul(2).min(MAX_CAGE_FACES);
         // A layout that did not grow (a mesh with no more facets to follow) will not grow again.
-        if within || options.faces.is_some() || more <= faces || count >= MAX_CAGE_FACES {
+        let grown = more <= faces || count >= MAX_CAGE_FACES;
+        if within || options.faces.is_some() || grown || stale >= STALE_ROUNDS {
             break;
         }
         faces = more;
     }
-    let mut made = best.ok_or_else(|| bad("no cage was laid out"))?;
+    let Some(mut made) = best else {
+        return flat_cage(&source, options, ask);
+    };
     made.rounds = rounds;
     Ok(made)
+}
+
+/// How many rounds in a row may bring the surface no tenth closer: more faces do not help then.
+const STALE_ROUNDS: usize = 2;
+
+/// The cage of the source's own facets.
+fn flat_cage(source: &SourceMesh, options: &Options, ask: Ask<'_>) -> Result<MeshCage> {
+    let cage = flat::flat(source, options.tolerance, ask)?;
+    let deviation = fit::apart(source, &cage, ask)?;
+    Ok(MeshCage {
+        cage,
+        deviation,
+        within: deviation.max() <= options.tolerance,
+        rounds: 1,
+    })
 }
 
 impl Options {

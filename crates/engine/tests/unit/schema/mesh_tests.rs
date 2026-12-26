@@ -196,7 +196,7 @@ fn convert_mesh_by_nurbs_replies_with_what_it_made() {
     assert!(conforms(schema, schema, &r), "{r} doesn't match {schema}");
     assert!(r.get("param_warnings").is_none(), "{r}");
     let keys: BTreeSet<&str> = r["nurbs"].as_object().into_iter().flatten().map(|(k, _)| k.as_str()).collect();
-    let made = ["cage_faces", "deviation", "mesh_to_surface", "patch_fit", "patches", "surface_to_mesh", "within_tolerance"];
+    let made = ["cage_faces", "deviation", "flat", "mesh_to_surface", "patch_fit", "patches", "surface_to_mesh", "within_tolerance"];
     assert_eq!(keys, BTreeSet::from(made), "{r}");
 }
 

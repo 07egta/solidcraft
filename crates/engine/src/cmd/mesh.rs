@@ -485,6 +485,7 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             mesh_to_surface: made.mesh_to_surface,
             surface_to_mesh: made.surface_to_mesh,
             patch_fit: made.patch_fit,
+            flat: made.flat,
             deviation: made.deviation(),
             within_tolerance: made.within_tolerance(),
         };

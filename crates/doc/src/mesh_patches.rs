@@ -38,6 +38,8 @@ pub struct MeshPatches {
     pub patch_fit: f64,
     /// The tolerance asked.
     pub tolerance: f64,
+    /// The patches are the mesh's own facets: no smooth ones could be laid over it or sewn.
+    pub flat: bool,
 }
 
 impl MeshPatches {
@@ -54,13 +56,25 @@ impl MeshPatches {
         self.deviation() <= self.tolerance
     }
 
-    /// What the feature says when the tolerance was not reached: how far it is, and what to
-    /// change. `faces` is the number of patches asked for.
+    /// What the feature says when the patches are flat or the tolerance was not reached: how far
+    /// they are, and what to change. `faces` is the number of patches asked for.
     pub(crate) fn warning(&self, faces: Option<usize>) -> Option<String> {
+        let flat = self.flat.then(|| {
+            "no smooth patches could be sewn over this mesh, so its own facets were made into flat ones: repair the mesh first (`repair`), or ask for another number of patches (`faces`)"
+                .to_owned()
+        });
+        let far = self.too_far(faces);
+        let all: Vec<String> = flat.into_iter().chain(far).collect();
+        (!all.is_empty()).then(|| all.join("; "))
+    }
+
+    /// What [`Self::warning`] says when the tolerance was not reached.
+    fn too_far(&self, faces: Option<usize>) -> Option<String> {
         if self.within_tolerance() {
             return None;
         }
         let change = match faces {
+            _ if self.flat => "set a larger tolerance",
             Some(n) if n < MAX_CAGE_FACES => "ask for more patches (`faces`) or leave their number out, or set a larger tolerance",
             _ => "set a larger tolerance, or split the mesh and convert its parts",
         };
@@ -217,6 +231,7 @@ fn sewn(made: MeshCage, tolerance: f64) -> Result<(Body, MeshPatches)> {
         surface_to_mesh: made.deviation.surface_to_mesh,
         patch_fit: report.sampled_deviation_mm,
         tolerance,
+        flat: made.flat,
     };
     Ok((body, patches))
 }
@@ -239,14 +254,17 @@ mod tests {
     /// 0.04 mm to the surface and 0.03 mm back, with patches 0.02 mm from it: 0.06 mm.
     #[test]
     fn the_whole_distance_is_judged_against_the_tolerance_and_the_warning_says_what_to_change() {
-        let made = MeshPatches { patches: 6, cage_faces: 6, mesh_to_surface: 0.04, surface_to_mesh: 0.03, patch_fit: 0.02, tolerance: 0.05 };
+        let made = MeshPatches { patches: 6, cage_faces: 6, mesh_to_surface: 0.04, surface_to_mesh: 0.03, patch_fit: 0.02, tolerance: 0.05, flat: false };
         assert!((made.deviation() - 0.06).abs() < 1e-15);
         assert!(!made.within_tolerance());
         let few = made.warning(Some(6)).unwrap();
         assert!(few.contains("measured at samples") && few.contains("0.05 mm") && few.contains("`faces`"), "{few}");
         let most = made.warning(None).unwrap();
         assert!(!most.contains("`faces`") && most.contains("larger tolerance"), "{most}");
-        assert_eq!(MeshPatches { tolerance: 0.07, ..made }.warning(Some(6)), None);
+        assert_eq!(MeshPatches { tolerance: 0.07, ..made.clone() }.warning(Some(6)), None);
+        // Flat patches are said to be flat even where they are close enough.
+        let flat = MeshPatches { tolerance: 0.07, flat: true, ..made }.warning(None).unwrap();
+        assert!(flat.contains("its own facets") && !flat.contains("measured"), "{flat}");
     }
 
     /// A 10 mm cube of twelve triangles, as patches of it with every edge sharp.

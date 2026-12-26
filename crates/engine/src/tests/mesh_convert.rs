@@ -591,6 +591,7 @@ fn assert_nurbs_reply(s: &Session, reply: &serde_json::Value, tolerance: f64) {
     let deviation = length("mesh_to_surface").max(length("surface_to_mesh")) + length("patch_fit");
     assert!((length("deviation") - deviation).abs() < 1e-12, "{reply}");
     assert_eq!(made["within_tolerance"], length("deviation") <= tolerance, "{reply}");
+    assert_eq!(made["flat"], false, "{reply}");
     assert_eq!(reply["warning"].is_string(), length("deviation") > tolerance, "{reply}");
     assert!(reply["warning"].as_str().is_none_or(|w| w.contains("measured at samples") && !w.contains("certif")), "{reply}");
 }

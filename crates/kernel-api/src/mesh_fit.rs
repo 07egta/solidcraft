@@ -149,6 +149,9 @@ pub struct MeshCage {
     pub within: bool,
     /// How many cages were laid out and fitted.
     pub rounds: usize,
+    /// Whether it is the mesh's own facets, asked for ([`CageOptions::flat`]) or because no cage
+    /// could be laid over the mesh.
+    pub flat: bool,
 }
 
 /// Why a kernel gave no fitted or repaired mesh ([`MeshFit`]), in the kernel's own words.

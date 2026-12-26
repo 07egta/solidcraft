@@ -78,6 +78,7 @@ impl MeshFit for Solidcore {
             deviation: CageDeviation { mesh_to_surface, surface_to_mesh, rms },
             within: made.within,
             rounds: made.rounds,
+            flat: made.flat,
         })
     }
 }

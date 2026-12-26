@@ -210,6 +210,9 @@ pub struct MeshPatchesResult {
     pub surface_to_mesh: f64,
     /// The farthest a sample of that surface is from the patches.
     pub patch_fit: f64,
+    /// The patches are flat, the mesh's own triangles or pairs of them: no smooth patches could be
+    /// sewn over this mesh. `warning` says so too.
+    pub flat: bool,
     /// The patches from the mesh: the larger of `mesh_to_surface` and `surface_to_mesh`, and
     /// `patch_fit`.
     pub deviation: f64,

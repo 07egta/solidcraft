@@ -348,6 +348,9 @@ within the tolerance. An edge of the mesh where two triangles turn by more than 
 unless given) stays a sharp edge; 180° keeps none. The reply gives how far the patches are from the
 mesh, both ways, measured at samples rather than proved. When that is more than the tolerance the
 body is made all the same, and the feature's warning gives the distance and what to change.
+Where a patch would fold over itself, in a sharp notch of a ragged hole say, it is made flat with
+straight sides. When no smooth patches can be sewn over a mesh at all, its own triangles become flat
+faces, joined two by two where they are flat enough, and the warning says so (`flat` in the reply).
 
 **Repair mesh first** (`repair: true`) repairs the mesh, without moving it, before any method
 runs: holes filled over their own corners, doubled, flipped and stray facets put right. A mesh

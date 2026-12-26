@@ -143,6 +143,9 @@ pub struct MeshCage {
     pub within: bool,
     /// How many cages were laid out and fitted.
     pub rounds: usize,
+    /// Whether it is the mesh's own facets, asked for or because no cage could be laid over the
+    /// mesh.
+    pub flat: bool,
 }
 
 /// A quad control cage whose limit surface follows the mesh `triangles` over `positions`, closed
@@ -181,6 +184,7 @@ pub fn cage_mesh(
         deviation: made.deviation,
         within: made.within,
         rounds: made.rounds,
+        flat: made.flat,
     })
 }
 

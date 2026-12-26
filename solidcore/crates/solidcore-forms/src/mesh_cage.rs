@@ -94,6 +94,9 @@ pub struct MeshCage {
     pub within: bool,
     /// How many cages were laid out and fitted.
     pub rounds: usize,
+    /// Whether it is the mesh's own facets, asked for ([`Options::flat`]) or because no cage could
+    /// be laid over the mesh.
+    pub flat: bool,
 }
 
 /// The cage of `positions` and `triangles` (each three indices of `positions`) made to
@@ -151,6 +154,7 @@ pub fn cage_of_mesh(
                 deviation,
                 within,
                 rounds,
+                flat: false,
             });
         }
         let more = faces.saturating_mul(2).min(MAX_CAGE_FACES);
@@ -180,6 +184,7 @@ fn flat_cage(source: &SourceMesh, options: &Options, ask: Ask<'_>) -> Result<Mes
         deviation,
         within: deviation.max() <= options.tolerance,
         rounds: 1,
+        flat: true,
     })
 }
 

@@ -131,7 +131,7 @@ impl SourceMesh {
             .collect();
         let mut edges = edges_of(&facets, &sides, &normals, crease_angle);
         let (around, around_from) = facets_around(&facets, points.len());
-        Broad {
+        let turns = Broad {
             points: &points,
             facets: &facets,
             normals: &normals,
@@ -139,6 +139,7 @@ impl SourceMesh {
             around_from: &around_from,
         }
         .keep_real(&mut edges, crease_angle);
+        without_loose_ends(&mut edges, &turns, crease_angle);
         without_scraps(&points, &mut edges);
         ask()?;
         let (mut low, mut high) = (at(0), at(0));
@@ -554,20 +555,27 @@ impl Broad<'_> {
     }
 
     /// Makes smooth again the sharp edges of `edges` over which the mesh turns only because its
-    /// facets there are small for their points' noise: what is around, by its area, does not.
-    fn keep_real(&self, edges: &mut [SourceEdge], crease_angle: f64) {
+    /// facets there are small for their points' noise: what is around, by its area, does not. The
+    /// cosines of what it turns by at each edge, 1 at those that were smooth.
+    fn keep_real(&self, edges: &mut [SourceEdge], crease_angle: f64) -> Vec<f64> {
         let length = |e: &SourceEdge| {
             let [a, b] = e.ends;
             (self.at(b) - self.at(a)).length()
         };
         let mean = edges.iter().map(length).sum::<f64>() / edges.len().max(1) as f64;
         let least = det::cos(BROAD_SHARE * crease_angle);
-        for edge in edges.iter_mut().filter(|e| e.sharp) {
-            if let [Some(f), Some(g)] = edge.facets {
-                let [one, other] = self.sides(edge.ends, [f, g], BROAD_REACH * mean);
-                edge.sharp = one.dot(other) < least;
-            }
-        }
+        edges
+            .iter_mut()
+            .map(|edge| match edge.facets {
+                [Some(f), Some(g)] if edge.sharp => {
+                    let [one, other] = self.sides(edge.ends, [f, g], BROAD_REACH * mean);
+                    let turn = one.dot(other);
+                    edge.sharp = turn < least;
+                    turn
+                }
+                _ => 1.0,
+            })
+            .collect()
     }
 
     /// The way the mesh faces on the two sides of an edge, over what is within `reach` of it: the
@@ -620,6 +628,38 @@ impl Broad<'_> {
             }
         }
         sums.map(unit)
+    }
+}
+
+/// How many crease angles the mesh turns by at least where a crease that ends in the open is kept.
+const LOOSE_TURN: f64 = 2.0;
+
+/// Makes smooth, from their loose ends on, the creases that fade out on the mesh: patches cannot
+/// follow one that ends in the middle of them without a pinch there. One that turns by much, as a
+/// cut into the part does, is kept. `turns` has the cosines of the turns over the edges.
+fn without_loose_ends(edges: &mut [SourceEdge], turns: &[f64], crease_angle: f64) {
+    let least = det::cos((LOOSE_TURN * crease_angle).min(std::f64::consts::FRAC_PI_2));
+    let mut at_point = BTreeMap::<usize, Vec<usize>>::new();
+    for (i, edge) in edges.iter().enumerate().filter(|(_, e)| e.sharp) {
+        for p in edge.ends {
+            at_point.entry(p).or_default().push(i);
+        }
+    }
+    let mut loose: Vec<usize> = at_point.keys().copied().collect();
+    while let Some(p) = loose.pop() {
+        let around = at_point.get(&p).into_iter().flatten().copied();
+        let sharp = |&i: &usize| edges.get(i).is_some_and(|e| e.sharp);
+        let mut here = around.filter(sharp);
+        let (Some(only), None) = (here.next(), here.next()) else {
+            continue;
+        };
+        if let Some(edge) = edges.get_mut(only) {
+            let fades = turns.get(only).is_some_and(|&turn| turn > least);
+            if fades && !edge.facets.contains(&None) {
+                edge.sharp = false;
+                loose.extend(edge.ends);
+            }
+        }
     }
 }
 

@@ -233,4 +233,19 @@ fn noise_is_not_a_crease_and_a_fold_is() {
         [i.min(10.0), f64::from(j), (i - 10.0).max(0.0)]
     };
     assert_eq!(sharp(&folded), 20);
+    // Folded by less from one side to the other, from 45 degrees to none: the crease fades out in
+    // the open, so it goes. Folded from 110 degrees to 70 it is a crease all along.
+    let fading = |from: f64, to: f64| {
+        move |i: u32, j: u32| {
+            let turn = (from + (to - from) * f64::from(j) / 20.0).to_radians();
+            let over = (f64::from(i) - 10.0).max(0.0);
+            [
+                f64::from(i).min(10.0) + over * turn.cos(),
+                f64::from(j),
+                over * turn.sin(),
+            ]
+        }
+    };
+    assert_eq!(sharp(&fading(45.0, 0.0)), 0);
+    assert_eq!(sharp(&fading(110.0, 70.0)), 20);
 }

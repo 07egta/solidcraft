@@ -18,8 +18,8 @@ use super::tri::{prev, NONE};
 use super::WORST_OWN;
 use crate::form_limit::ControlCage;
 
-/// The most triangles such a model has.
-const MOST_FACETS: usize = 8_000;
+/// The most triangles such a model has: over a finer one larger quads are laid.
+const MOST_FACETS: usize = 1_200;
 
 /// Faces that turn by less than this over an edge (radians) are of one smooth surface, if most of
 /// the model's do.

@@ -1010,6 +1010,23 @@ impl<'a> Quads<'a> {
             .count()
     }
 
+    /// How many quads have two sides that run on into each other along a curve of the shape.
+    pub(super) fn flat_corners(&self) -> usize {
+        let flat = |&p: &usize| {
+            let (&[f], false) = (self.around(p), self.free(p)) else {
+                return false;
+            };
+            let turn = turns(self.face(f))
+                .into_iter()
+                .find(|&[_, here, _]| here == p);
+            turn.is_some_and(|[before, here, after]| {
+                let way = |q: usize| unit(self.point(q) - self.point(here));
+                way(before).dot(way(after)) < -0.85
+            })
+        };
+        (0..self.points.len()).filter(flat).count()
+    }
+
     /// How far these are from good quads, about `asked` of them: the part of the points inside
     /// patches that have other than four quads, how skew the quads' corners are, as a part of a
     /// right angle, and much for each quad that is folded or nearly and for a count far off.

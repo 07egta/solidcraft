@@ -19,7 +19,7 @@ use solidcore_kernel::math::det;
 use solidcore_kernel::{Result, SolidError, Vec3};
 
 use super::source::Marked;
-use super::{bad, creased, fit, share, Ask, SourceMesh, MAX_CAGE_FACES};
+use super::{bad, creased, share, Ask, SourceMesh, MAX_CAGE_FACES};
 use crate::form_limit::ControlCage;
 
 mod check;
@@ -501,7 +501,7 @@ fn divide(
 }
 
 /// Quads of about one size that run along the shape of `source`, `target` of them or as few more as
-/// follow it; `None` where no such ones are found.
+/// follow it, with no corner on a straight side of the shape if that can be; `None` where no such ones are found.
 fn along_shape<'a>(
     source: &'a SourceMesh,
     curves: &'a Curves,
@@ -536,7 +536,10 @@ fn along_shape<'a>(
     for some in (0..COUNTS.len()).step_by(AT_ONCE) {
         let count = AT_ONCE.min(COUNTS.len() - some);
         let made = share::each(count, ask, |i, ask| laid(some + i, ask))?;
-        let fewest = made.into_iter().flatten().min_by_key(|q| q.faces.len());
+        let fewest = made
+            .into_iter()
+            .flatten()
+            .min_by_key(|q| (q.flat_corners(), q.faces.len()));
         if fewest.is_some() {
             return Ok(fewest);
         }

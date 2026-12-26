@@ -229,6 +229,7 @@ fn large(
     let first = layout::first_faces(source, options.tolerance);
     let mut take = |laid: ControlCage, steps: usize| {
         rounds += 1;
+        let laid = fit::cornered(laid)?;
         let (cage, deviation) = fit::fit(source, laid, options.tolerance, Aim::SMOOTH, ask)?;
         if best
             .as_ref()
@@ -245,6 +246,7 @@ fn large(
     let Some((cage, deviation, steps)) = best else {
         return Ok(None);
     };
+    let (cage, deviation) = fit::calmed(source, cage, deviation, ask)?;
     match sheeted(cage, deviation, steps, options, tidied, rounds, ask) {
         Err(SolidError::InvalidInput { .. }) => Ok(None),
         made => made.map(Some),

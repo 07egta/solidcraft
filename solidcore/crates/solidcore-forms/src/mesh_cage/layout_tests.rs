@@ -8,6 +8,7 @@ use solidcore_kernel::eval::vec::VecExt;
 use solidcore_kernel::math::det;
 use solidcore_kernel::Vec3;
 
+use super::super::fit;
 use super::*;
 
 /// A mesh and what is known of it by hand.

@@ -262,7 +262,17 @@ fn sewn_large(made: &MeshCage, tolerance: f64) -> Result<Option<(Body, MeshPatch
         return Err(unless_stopped(DocError::Invalid("the mesh conversion was stopped".into())));
     }
     let Ok(body) = body else { return Ok(None) };
-    let sound = !body.is_mesh() && body.is_surface() != closed(&made.faces) && body.validity().is_empty();
+    let open = open_sides(&made.faces);
+    let whole = if open == 0 {
+        !body.is_surface() && body.validity().is_empty()
+    } else {
+        // (the sides of a sheet are each of as many of the cage's as it has faces along it)
+        let along = (made.faces.len() / sheets.len()).max(1).isqrt();
+        let topology = body.topology();
+        let free = (0..topology.edge_count()).filter(|&edge| topology.edge_uses(edge).into_iter().flatten().count() == 1).count();
+        body.is_surface() && free * along <= open
+    };
+    let sound = !body.is_mesh() && body.face_count() == sheets.len() && whole && solidcraft_kernel::check_kept(&body).is_ok();
     let patches = report(made, body.face_count(), 0.0, tolerance);
     Ok(sound.then_some((body, patches)))
 }
@@ -276,15 +286,15 @@ fn trimmed(CageSheet { knots, points, wire }: &CageSheet) -> Option<Body> {
     solidcraft_kernel::nurbs_region_sheet(&surface, std::slice::from_ref(wire)).ok()
 }
 
-/// Whether every edge of `faces` is between two of them.
-fn closed(faces: &[Vec<usize>]) -> bool {
+/// How many edges of `faces` are of one of them alone.
+fn open_sides(faces: &[Vec<usize>]) -> usize {
     let mut sides = std::collections::BTreeMap::<[usize; 2], usize>::new();
     for face in faces {
         for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
             *sides.entry([a.min(b), a.max(b)]).or_default() += 1;
         }
     }
-    sides.values().all(|&n| n == 2)
+    sides.values().filter(|&&n| n == 1).count()
 }
 
 /// What is said of `patches` faces made of the cage `made`, `patch_fit` from its limit surface.

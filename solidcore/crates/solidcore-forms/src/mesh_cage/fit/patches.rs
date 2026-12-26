@@ -4,14 +4,16 @@
 //! A quad's patch has the control points of Loop and Schaefer, "Approximating Catmull–Clark
 //! subdivision surfaces with bicubic patches" (2008): where the surface is one bicubic patch (four
 //! quads at each corner, and beside a crease or boundary with two a side or a square corner) it is
-//! that patch, and elsewhere it meets the limit surface at the quad's corners and its neighbours'
-//! patches along its sides. The cage is refined first, so such quads are a small part of a face
+//! that patch, and elsewhere it meets the limit surface at the quad's corners, facing as it does
+//! there, and its neighbours' patches along its sides. The cage is refined first, so such quads are a small part of a face
 //! and the difference there is small against the face's own bend.
 
 use cad_geom::simplify::MeshDistance;
+use solidcore_kernel::math::det;
 use solidcore_kernel::Vec3;
 
 use super::net::{add, at, turned, Net, Refined, Rule, NONE};
+use super::unit;
 
 /// Newton steps to a foot point on one patch.
 const FOOT_STEPS: usize = 12;
@@ -67,7 +69,7 @@ impl<'a> Patches<'a> {
     pub(super) fn new(refined: &'a Refined, controls: &[Vec3], limits: &[Vec3]) -> Self {
         let net = &refined.net;
         // the point inside at each corner of each quad
-        let inside: Vec<[Vec3; 4]> = net
+        let mut inside: Vec<[Vec3; 4]> = net
             .faces
             .iter()
             .map(|quad| {
@@ -85,6 +87,7 @@ impl<'a> Patches<'a> {
                 out
             })
             .collect();
+        let normals = level(net, controls, limits, &mut inside);
         // a dart's limit is not the mean of the points inside around it: they move with it
         let shifts: Vec<Vec3> = (0u32..)
             .zip(&net.rules)
@@ -114,7 +117,9 @@ impl<'a> Patches<'a> {
                         let quad = net.faces.get(f as usize).map_or(&[][..], Vec::as_slice);
                         inside_at(&inside, f, quad, v)
                     });
-                    (f + g) * 0.5 + at(&shifts, v)
+                    let point = (f + g) * 0.5 + at(&shifts, v);
+                    let normal = at(&normals, v);
+                    point - normal * normal.dot(point - at(limits, v))
                 })
             })
             .collect();
@@ -311,6 +316,75 @@ impl<'a> Patches<'a> {
 }
 
 /// The point inside patch `f` at its corner `v`.
+/// How often the points around a vertex are drawn to the tangent plane: more pulls them far apart
+/// where an even number of quads meet.
+const LEVELLED: usize = 3;
+
+/// The normal of the limit surface at each smooth vertex with other than four quads, zero at the
+/// others. The points `inside` the quads around such a vertex are moved so that the middles between
+/// neighbours lie about in its tangent plane, as they do where four quads meet.
+fn level(net: &Net, controls: &[Vec3], limits: &[Vec3], inside: &mut [[Vec3; 4]]) -> Vec<Vec3> {
+    let mut normals = vec![Vec3::ZERO; limits.len()];
+    for ((v, &limit), slot) in (0u32..).zip(limits).zip(&mut normals) {
+        let n = net.valence(v);
+        if net.rule_of(v) != Rule::Smooth || n == 4 || n < 3 {
+            continue;
+        }
+        let Some((first, _)) = net.sides_at(v).next() else {
+            continue;
+        };
+        let fan = net.fan(v, first);
+        let normal = normal_of(&fan, controls);
+        *slot = normal;
+        // the quads in the order of the fan, and which of their corners is at the vertex
+        let quad = |&(side, _): &(u32, u32)| {
+            net.faces_at(v).find_map(|(f, quad)| {
+                let (_, next, ..) = turned(quad, v)?;
+                let corner = quad.iter().position(|&w| w == v)?;
+                (next == side).then_some((f as usize, corner))
+            })
+        };
+        let around: Vec<(usize, usize)> = fan.iter().filter_map(quad).collect();
+        let place = |&(f, c): &(usize, usize)| inside.get(f)?.get(c).copied();
+        let places = around.iter().filter_map(place);
+        let mut heights: Vec<f64> = places.map(|p| normal.dot(p - limit)).collect();
+        for _ in 0..LEVELLED {
+            let next = heights.iter().cycle().skip(1);
+            let middles: Vec<f64> = heights
+                .iter()
+                .zip(next)
+                .map(|(a, b)| 0.5 * (a + b))
+                .collect();
+            let before = middles.iter().cycle().skip(n - 1);
+            for ((height, a), b) in heights.iter_mut().zip(&middles).zip(before) {
+                *height -= 0.5 * (a + b);
+            }
+        }
+        for (&(f, c), height) in around.iter().zip(heights) {
+            if let Some(p) = inside.get_mut(f).and_then(|four| four.get_mut(c)) {
+                *p += normal * (height - normal.dot(*p - limit));
+            }
+        }
+    }
+    normals
+}
+
+/// The normal of the limit surface at a smooth vertex with the edge ends and far corners `fan`
+/// around it: the subdivision's own tangents there.
+fn normal_of(fan: &[(u32, u32)], controls: &[Vec3]) -> Vec3 {
+    let turn = std::f64::consts::TAU / fan.len() as f64;
+    let c = det::cos(turn);
+    let share = 1.0 + c + det::cos(0.5 * turn) * (2.0 * (9.0 + c)).sqrt();
+    let (mut one, mut two) = (Vec3::ZERO, Vec3::ZERO);
+    for (i, &(side, far)) in fan.iter().enumerate() {
+        let (here, next) = (i as f64 * turn, (i + 1) as f64 * turn);
+        let (side, far) = (at(controls, side), at(controls, far));
+        one += side * (share * det::cos(here)) + far * (det::cos(here) + det::cos(next));
+        two += side * (share * det::sin(here)) + far * (det::sin(here) + det::sin(next));
+    }
+    unit(one.cross(two))
+}
+
 fn inside_at(inside: &[[Vec3; 4]], f: u32, quad: &[u32], v: u32) -> Vec3 {
     let corner = quad.iter().position(|&w| w == v);
     let points = inside.get(f as usize);

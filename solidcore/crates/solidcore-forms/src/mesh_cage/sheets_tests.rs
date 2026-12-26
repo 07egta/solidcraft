@@ -201,3 +201,38 @@ fn a_divided_cage_has_the_sheets_of_its_large_quads() {
     let odd = sheets(&cube(3), 1, &go());
     assert!(odd.is_err());
 }
+
+/// Where sheets meet at a corner, three at the corners of a box and four elsewhere, they face the
+/// same way: there is one tangent plane.
+#[test]
+fn sheets_face_alike_where_they_meet() {
+    let made = sheets(&cube(3), 0, &go()).unwrap();
+    let mut corners: Vec<(Vec3, Vec3)> = Vec::new();
+    for sheet in &made {
+        let (wide, count) = (sheet.knots[0].len() - 4, sheet.points.len());
+        for (corner, u, v) in [
+            (0, 1, wide),
+            (wide - 1, 2 * wide - 1, wide - 2),
+            (count - 1, count - 2, count - 1 - wide),
+            (count - wide, count - 2 * wide, count - wide + 1),
+        ] {
+            let from = sheet.points[corner];
+            let [u, v] = [u, v].map(|i| sheet.points[i] - from);
+            let normal = u.cross(v);
+            corners.push((from, normal * (1.0 / normal.length())));
+        }
+    }
+    let (mut threes, mut fours) = (0, 0);
+    for (p, normal) in &corners {
+        let there = corners.iter().filter(|(q, _)| (*q - *p).length() < 1e-9);
+        let facing: Vec<f64> = there.map(|(_, other)| other.dot(*normal)).collect();
+        assert!(facing.iter().all(|f| *f > 1.0 - 1e-9), "{p:?} {facing:?}");
+        match facing.len() {
+            3 => threes += 1,
+            4 => fours += 1,
+            n => panic!("{n} sheets"),
+        }
+    }
+    // 8 corners of three quads; the other 48 of the 56 points of four
+    assert_eq!((threes, fours), (8 * 3, 48 * 4));
+}

@@ -533,7 +533,7 @@ impl Net {
 
     /// Around the smooth vertex `v` of quads, from edge `first` on: each edge's other end and the
     /// far corner of the quad after it.
-    fn fan(&self, v: u32, first: u32) -> Vec<(u32, u32)> {
+    pub(super) fn fan(&self, v: u32, first: u32) -> Vec<(u32, u32)> {
         let mut out = Vec::new();
         let mut next = self.sides.get(first as usize).map(|side| side.other(v));
         for _ in 0..self.valence(v) {

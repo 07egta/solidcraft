@@ -668,6 +668,14 @@ fn the_nurbs_method_keeps_the_parts_of_a_mesh() {
     }
 }
 
+/// What is wrong with a body that is a sheet, or has one: all but that it is open, and that an open
+/// shell holds no volume.
+fn sheet_faults(body: &solidcraft_kernel::Body) -> Vec<String> {
+    let mut faults = body.validity();
+    faults.retain(|fault| !fault.ends_with("is open, not closed") && fault != "volume 0");
+    faults
+}
+
 /// Meshes that are no clean surface are converted as they are. Cubes of 1000 mm3 touching along an
 /// edge, or over a whole side, are 2000 mm3 of solid; one with facets turned over or listed twice
 /// is the cube. A fin on an edge of a cube stays, as a sheet in a surface body: 600 mm2, and the
@@ -706,7 +714,7 @@ fn the_nurbs_method_takes_damaged_meshes() {
     let mut s = cube_mesh(fin);
     run(&mut s, "mesh.convert", json!({"body": "Mesh", "method": "nurbs"}));
     let made = s.model.state().body("Mesh").unwrap().body.clone();
-    assert!(!made.is_mesh() && made.validity().is_empty(), "{:?}", made.validity());
+    assert!(!made.is_mesh() && sheet_faults(&made).is_empty(), "{:?}", made.validity());
     let area = solidcraft_kernel::measure(&made).unwrap().area;
     assert!((area - 625.).abs() < 1e-6, "{area}");
     let mut s = cube_mesh(fin);
@@ -736,7 +744,7 @@ fn the_nurbs_method_takes_a_sheet_with_ragged_holes() {
     });
     run(&mut s, "mesh.convert", json!({"body": "Mesh", "method": "nurbs"}));
     let made = s.model.state().body("Mesh").unwrap().body.clone();
-    assert!(made.is_surface() && made.validity().is_empty(), "{:?}", made.validity());
+    assert!(made.is_surface() && sheet_faults(&made).is_empty(), "{:?}", made.validity());
     let area = solidcraft_kernel::measure(&made).unwrap().area;
     assert!((area - 6150.).abs() < 25., "{area}");
 }

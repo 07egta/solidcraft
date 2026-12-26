@@ -410,7 +410,7 @@ mod tests {
 
     #[cfg(feature = "solidcore")]
     /// What moving control points refuses, each with its reason, and the design as it was: a sheet
-    /// trimmed inside its sides, numbers out of range, and the method's own keys without it.
+    /// with a hole, numbers out of range, and the method's own keys without it.
     #[test]
     fn surface_match_by_control_points_says_what_it_refuses() {
         let mut s = Session::default();
@@ -424,7 +424,7 @@ mod tests {
             p
         };
         for (p, why) in [
-            (ask(json!({})), "trimmed"),
+            (ask(json!({})), "holes"),
             (ask(json!({"rows": 0})), "rows"),
             (ask(json!({"rows": 9})), "rows"),
             (ask(json!({"span": [0.8, 0.2]})), "span"),

@@ -23,9 +23,11 @@ use super::{bad, creased, fit, share, Ask, SourceMesh, MAX_CAGE_FACES};
 use crate::form_limit::ControlCage;
 
 mod check;
+mod coarse;
 mod curves;
 mod extract;
 mod field;
+mod flow;
 mod list;
 mod net;
 mod pair;
@@ -34,8 +36,10 @@ mod simple;
 mod spacing;
 mod tri;
 
+pub use coarse::own_faces;
 use curves::Curves;
 use field::Field;
+use flow::Flow;
 use list::{at, put};
 use net::{normal_of, Net, Place};
 use pair::Pairing;
@@ -86,6 +90,23 @@ const ENOUGH_FACETS: usize = 6_000;
 
 /// Rounds of evening out after quads are divided.
 const EVENED: usize = 12;
+
+/// Creases that hang together over less than this many sides of a quad of `ENOUGH_TO_FOLLOW` are
+/// not kept: large quads cannot run around them.
+const SHORT_RUN: f64 = 8.0;
+
+/// The triangles of the even net that quads are found on along the shape, about.
+const TRIANGLES: usize = 5_000;
+
+/// The counts of quads tried there, over the one asked for: large ones fold over at the thin parts,
+/// so the first is not always right.
+const COUNTS: [f64; 10] = [1.0, 1.3, 1.7, 2.2, 2.9, 3.8, 5.0, 6.5, 8.5, 11.0];
+
+/// How many of them are tried at once.
+const AT_ONCE: usize = 4;
+
+/// How many times as many quads as asked for a model of quads may have to be kept as it is.
+const MOST_OWN: usize = 10;
 
 /// The fewest and the most faces [`first_faces`] answers.
 const FEWEST_FIRST: usize = 24;
@@ -405,17 +426,45 @@ pub fn divided(
         None
     };
     let source = fewer.as_ref().unwrap_or(source);
+    let longest = SHORT_RUN * (source.area / ENOUGH_TO_FOLLOW as f64).sqrt();
+    let calmer = source.without_short_creases(longest, ask)?;
+    let source = calmer.as_ref().unwrap_or(source);
     let curves = Curves::of(source);
-    let (cage, mut quads, own) = laid(source, &curves, faces.max(ENOUGH_TO_FOLLOW), ask)?;
-    // (a model of quads is laid out well as it is)
-    let few = own && fit::count(&cage, ask)? <= 2 * target;
-    if few && take(cage, 0)? {
-        return Ok(());
+    let facets = source.facets.iter().map(|f| f.iter().copied());
+    let shapes = check::shapes(source.points.len(), facets)
+        .ok_or_else(|| bad("the mesh is not a surface"))?;
+    // (a model of few quads is laid out well as it is)
+    let own = if source.facets.len() <= 2 * MOST_OWN * target {
+        let quads = own_quads(source, &curves, ask)?;
+        quads.filter(|quads| check::is_right(&cage_of(quads), &shapes))
+    } else {
+        None
+    };
+    let along = match own {
+        Some(quads) => Some(quads),
+        None => along_shape(source, &curves, target, &shapes, ask)?,
+    };
+    if let Some(quads) = along {
+        return divide(quads, MAX_CAGE_FACES, take, ask);
     }
-    if !few {
-        quads.simplify(target, ask)?;
+    // Where facets are large for the shape they turn like creases, and quads cannot follow them all.
+    if let Some(smooth) = source.without_short_creases(f64::INFINITY, ask)? {
+        let curves = Curves::of(&smooth);
+        if let Some(quads) = along_shape(&smooth, &curves, target, &shapes, ask)? {
+            // (smaller ones would follow the facets, not the shape)
+            let most = (source.facets.len() / 2).min(MAX_CAGE_FACES);
+            return divide(quads, most, take, ask);
+        }
+    }
+    let (_, quads, _) = laid(source, &curves, faces.max(ENOUGH_TO_FOLLOW), ask)?;
+    let made = share::each(simple::WAYS.len(), ask, |i, ask| {
+        let mut quads = quads.clone();
+        quads.simplify(target, at(&simple::WAYS, i), ask)?;
         quads.compact();
-    }
+        Ok(check::is_right(&cage_of(&quads), &shapes).then_some(quads))
+    })?;
+    let fewest = made.into_iter().flatten().min_by_key(|q| q.faces.len());
+    let mut quads = fewest.ok_or_else(|| bad("no large quads follow the mesh"))?;
     let mut steps = 0;
     while 4 * quads.faces.len() <= MAX_CAGE_FACES {
         steps += 1;
@@ -428,10 +477,71 @@ pub fn divided(
             return Ok(());
         }
     }
-    if steps == 0 && !few {
+    if steps == 0 {
         take(cage_of(&quads), 0)?;
     }
     Ok(())
+}
+
+/// `quads` given to `take`, as they are and then divided evenly again and again, until it answers
+/// that it is enough or the next would be more than `most`.
+fn divide(
+    mut quads: Quads<'_>,
+    most: usize,
+    take: &mut dyn FnMut(ControlCage, usize) -> Result<bool>,
+    ask: Ask<'_>,
+) -> Result<()> {
+    let mut steps = 0;
+    while !take(cage_of(&quads), steps)? && 4 * quads.faces.len() <= most {
+        quads = quads.refined();
+        quads.even_out(EVENED, ask)?;
+        steps += 1;
+    }
+    Ok(())
+}
+
+/// Quads of about one size that run along the shape of `source`, `target` of them or as few more as
+/// follow it; `None` where no such ones are found.
+fn along_shape<'a>(
+    source: &'a SourceMesh,
+    curves: &'a Curves,
+    target: usize,
+    shapes: &[check::Shape],
+    ask: Ask<'_>,
+) -> Result<Option<Quads<'a>>> {
+    // (an even triangle of side s has an area of about 0.43 s²)
+    let size = (source.area / (0.43 * TRIANGLES as f64)).sqrt();
+    let mut net = Net::of(source, curves, size);
+    net.coarsen(ask)?;
+    net.remesh(3, 4 * TRIANGLES, ask)?;
+    let flow = match Flow::over(&net, ask) {
+        Err(SolidError::InvalidInput { .. }) => return Ok(None),
+        made => made?,
+    };
+    let laid = |i: usize, ask: Ask<'_>| {
+        let count = (target as f64 * at(&COUNTS, i)) as usize;
+        let Some(traced) = flow.quads(count, ask)? else {
+            return Ok(None);
+        };
+        let mut quads = Quads::of_traced(&net, traced);
+        let cage = cage_of(&quads);
+        if quads.faces.len() > MAX_CAGE_FACES || !check::is_right(&cage, shapes) {
+            return Ok(None);
+        }
+        quads.even_out(4, ask)?;
+        quads.compact();
+        Ok(Some(quads))
+    };
+    // (a few at a time, always the same few)
+    for some in (0..COUNTS.len()).step_by(AT_ONCE) {
+        let count = AT_ONCE.min(COUNTS.len() - some);
+        let made = share::each(count, ask, |i, ask| laid(some + i, ask))?;
+        let fewest = made.into_iter().flatten().min_by_key(|q| q.faces.len());
+        if fewest.is_some() {
+            return Ok(fewest);
+        }
+    }
+    Ok(None)
 }
 
 /// What [`lay_out`] makes, with its quads, and whether they are the mesh's own.

@@ -237,7 +237,7 @@ fn a_sphere_is_followed_to_a_thousandth_of_its_radius() {
     let source = mesh(&points, &faces, 0.5);
     let (points, faces) = cube(4);
     let points = points.iter().map(|&p| on_sphere(p) * radius).collect();
-    let (made, deviation) = fit(&source, cage(points, faces), 1e-6, &go()).unwrap();
+    let (made, deviation) = fit(&source, cage(points, faces), 1e-6, Aim::NEAR, &go()).unwrap();
     let chord = chord_error(&source, radius);
     assert!(deviation.max() < 1e-3 * radius, "{deviation:?}");
     let refined = refined(&made, 3);
@@ -293,7 +293,7 @@ fn a_cage_moved_off_its_own_limit_surface_comes_back() {
     for (i, p) in moved.points.iter_mut().enumerate() {
         *p += wobble(i) * 0.5;
     }
-    let (_, deviation) = fit(&source, moved, 1e-6, &go()).unwrap();
+    let (_, deviation) = fit(&source, moved, 1e-6, Aim::NEAR, &go()).unwrap();
     assert!(
         deviation.max() < 3.0 * chord,
         "{deviation:?}, chord {chord}"
@@ -314,7 +314,7 @@ fn a_flat_sheet_stays_flat() {
     });
     let mut sheet = cage(points.collect(), faces);
     sheet.vertices = [0, 4, 15, 19].map(|v| (v, 10.0)).into();
-    let (made, deviation) = fit(&source, sheet, 1e-6, &go()).unwrap();
+    let (made, deviation) = fit(&source, sheet, 1e-6, Aim::NEAR, &go()).unwrap();
     assert!(made.points.iter().all(|p| (p.z - 7.0).abs() < 1e-9));
     for (v, corner) in [
         (0, [0.0, 0.0]),
@@ -359,7 +359,7 @@ fn a_box_keeps_its_corners_its_edges_and_its_flat_sides() {
         edges,
         ..ControlCage::default()
     };
-    let (made, deviation) = fit(&source, made, 1e-6, &go()).unwrap();
+    let (made, deviation) = fit(&source, made, 1e-6, Aim::NEAR, &go()).unwrap();
     for (p, place) in made.points.iter().zip(&places) {
         if faces_of(place) == 3 {
             assert_eq!(*p, scale(*place));
@@ -395,7 +395,7 @@ fn a_torus_is_followed_all_round() {
     let source = mesh(&points, &faces, 0.5);
     let (uv, faces) = grid(24, 10, [true, true]);
     let points = uv.iter().map(|&p| place(p)).collect();
-    let (made, deviation) = fit(&source, cage(points, faces), 1e-6, &go()).unwrap();
+    let (made, deviation) = fit(&source, cage(points, faces), 1e-6, Aim::NEAR, &go()).unwrap();
     // the mesh's own middles are this far inside or outside the torus
     let chord = source
         .facets
@@ -434,7 +434,7 @@ fn an_open_sheets_boundary_follows_the_meshs() {
     let (uv, faces) = grid(12, 9, [false, false]);
     let mut sheet = cage(uv.iter().map(|&p| place(p)).collect(), faces);
     sheet.vertices = [0, 12, 117, 129].map(|v| (v, 10.0)).into();
-    let (made, deviation) = fit(&source, sheet, 1e-6, &go()).unwrap();
+    let (made, deviation) = fit(&source, sheet, 1e-6, Aim::NEAR, &go()).unwrap();
     assert!(deviation.max() < 0.057, "{deviation:?}");
     let refined = refined(&made, 3);
     let places = refined.limits.places(&made.points);
@@ -460,7 +460,7 @@ fn small() -> (SourceMesh, ControlCage) {
 }
 
 fn refused(source: &SourceMesh, cage: ControlCage) {
-    let made = fit(source, cage, 0.01, &go());
+    let made = fit(source, cage, 0.01, Aim::NEAR, &go());
     assert!(
         matches!(made, Err(SolidError::InvalidInput { .. })),
         "{made:?}"
@@ -536,7 +536,7 @@ fn a_cage_unlike_the_mesh_gives_a_finite_answer() {
     cages.push(cage);
     for cage in cages {
         let faces = cage.faces.clone();
-        let (made, deviation) = fit(&source, cage, 0.01, &go()).unwrap();
+        let (made, deviation) = fit(&source, cage, 0.01, Aim::NEAR, &go()).unwrap();
         assert!(made.points.iter().all(|p| p.is_finite()));
         assert_eq!(made.faces, faces);
         let Deviation {
@@ -556,7 +556,7 @@ fn a_cancelled_fit_ends() {
     let stop = || SolidError::invalid_input("test", "stopped");
     let (source, cage) = small();
     let calls = Cell::new(0_usize);
-    fit(&source, cage.clone(), 1e-6, &|| {
+    fit(&source, cage.clone(), 1e-6, Aim::NEAR, &|| {
         calls.set(calls.get() + 1);
         Ok(())
     })
@@ -565,7 +565,7 @@ fn a_cancelled_fit_ends() {
     assert!(all > 100, "{all}");
     for last in (0..all).step_by(all / 20) {
         let calls = Cell::new(0);
-        let made = fit(&source, cage.clone(), 1e-6, &|| {
+        let made = fit(&source, cage.clone(), 1e-6, Aim::NEAR, &|| {
             calls.set(calls.get() + 1);
             if calls.get() > last {
                 Err(stop())
@@ -573,8 +573,13 @@ fn a_cancelled_fit_ends() {
                 Ok(())
             }
         });
-        assert_eq!(made.unwrap_err(), stop());
-        assert_eq!(calls.get(), last + 1);
+        // (how often it asks depends on which of the threads takes how much of the work)
+        if calls.get() > last {
+            assert_eq!(made.unwrap_err(), stop());
+            assert_eq!(calls.get(), last + 1);
+        } else {
+            made.unwrap();
+        }
     }
 }
 
@@ -635,7 +640,7 @@ fn table() {
             let points = points.iter().map(|&p| shape(on_sphere(p))).collect();
             let count = faces.len();
             let start = std::time::Instant::now();
-            let (made, d) = fit(&source, cage(points, faces), 1e-6, &go()).unwrap();
+            let (made, d) = fit(&source, cage(points, faces), 1e-6, Aim::NEAR, &go()).unwrap();
             eprintln!(
                 "{name} {} triangles, {count} faces: {:.2} s, out {:.3e} back {:.3e} rms {:.3e} {}",
                 source.facets.len(),
@@ -655,7 +660,7 @@ fn table() {
         let points = points.iter().map(|&p| torus(p)).collect();
         let count = faces.len();
         let start = std::time::Instant::now();
-        let (made, d) = fit(&source, cage(points, faces), 1e-6, &go()).unwrap();
+        let (made, d) = fit(&source, cage(points, faces), 1e-6, Aim::NEAR, &go()).unwrap();
         eprintln!(
             "torus {} triangles, {count} faces: {:.2} s, out {:.3e} back {:.3e} rms {:.3e} {}",
             source.facets.len(),

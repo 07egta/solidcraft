@@ -36879,7 +36879,8 @@ fn eval_feature_kind(
                         Some(angle) => val(vals, angle, Kind::Angle)?,
                         None => crate::mesh_patches::DEFAULT_CREASE_ANGLE,
                     };
-                    let options = solidcraft_feature_mesh_fit::ops::mesh::CageOptions { faces: *faces, crease_angle, tolerance, flat: false };
+                    let options =
+                        solidcraft_feature_mesh_fit::ops::mesh::CageOptions { faces: *faces, crease_angle, tolerance, flat: false, sheets: true };
                     let (converted, made) = crate::mesh_patches::convert(positions, triangles, &options)?;
                     *warning = made.warning(*faces);
                     *work = Some(Arc::new(WorkReport::MeshPatches(made)));

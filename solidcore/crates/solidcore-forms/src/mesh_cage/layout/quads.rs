@@ -12,16 +12,15 @@ use solidcore_kernel::{Result, Vec3};
 use super::super::source::unit;
 use super::super::{Ask, SourceMesh};
 use super::curves::Curves;
+use super::flow::Traced;
 use super::list::{at, put};
 use super::net::{Net, Place};
 use super::pair::{angle_at, Pairing};
+use super::simple::Limits;
 use super::tri::{next, prev, NONE};
 
 /// The most rounds of changes to which points the quads join.
 const TIDY_ROUNDS: usize = 12;
-
-/// What a count of quads twice as far off as need be costs, in folded quads.
-const FAR_OFF: f64 = 4.0;
 
 /// The least that a quad's flattest corner may be after a change, unless it was less before: the
 /// sine of its angle, seen the way the mesh faces.
@@ -114,9 +113,9 @@ pub(super) struct Quads<'a> {
     /// How many quads the angle at each corner of the source asks for, by its point here and
     /// the patch.
     asked: BTreeMap<(usize, usize), usize>,
-    /// Whether [`Self::even_out`] keeps the quads that follow the source on it: large ones could
-    /// slide off the end of a leg.
-    pub(super) strict: bool,
+    /// How near the source [`Self::even_out`] keeps the quads that are: large ones could slide off
+    /// the end of a leg.
+    pub(super) limits: Option<Limits>,
 }
 
 /// The corners of a quad in turn: each with the one before and the one after it.
@@ -141,7 +140,7 @@ impl<'a> Quads<'a> {
             sharp: BTreeMap::new(),
             around: Vec::new(),
             asked: BTreeMap::new(),
-            strict: false,
+            limits: None,
         }
     }
 
@@ -166,6 +165,52 @@ impl<'a> Quads<'a> {
         }
         quads.link();
         Some(quads)
+    }
+
+    /// Quads found on `net` that run along its feature curves.
+    pub(super) fn of_traced(net: &Net<'a>, traced: Traced) -> Self {
+        let mut quads = Self::empty(net);
+        (quads.points, quads.places) = traced.points.into_iter().unzip();
+        quads.faces = traced.faces;
+        quads.patches = traced.patches;
+        // the points on each curve, from its start on
+        let mut on: Vec<Vec<(f64, usize)>> = vec![Vec::new(); net.curves.all.len()];
+        let mut at_corners = BTreeMap::new();
+        for (p, place) in quads.places.iter().enumerate() {
+            match *place {
+                Place::Curve(id, u) => {
+                    if let Some(list) = on.get_mut(id) {
+                        list.push((u, p));
+                    }
+                }
+                Place::Corner(q) => {
+                    at_corners.insert(q, p);
+                }
+                Place::Facet(_) => {}
+            }
+        }
+        for (id, (curve, mut list)) in net.curves.all.iter().zip(on).enumerate() {
+            list.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let length = curve.length();
+            if curve.closed {
+                if let Some(&(u, p)) = list.first() {
+                    list.push((u + length, p));
+                }
+            } else {
+                let end = |q: Option<&usize>| q.and_then(|q| at_corners.get(q)).copied();
+                if let Some(p) = end(curve.points.first()) {
+                    list.insert(0, (0.0, p));
+                }
+                if let Some(p) = end(curve.points.last()) {
+                    list.push((length, p));
+                }
+            }
+            for (&(start, a), &(end, b)) in list.iter().zip(list.iter().skip(1)) {
+                quads.sharp.insert(ends(a, b), (id, start, end));
+            }
+        }
+        quads.link();
+        quads
     }
 
     /// The quads of one step of subdivision of the pairs of `net` and the facets left alone: a
@@ -247,7 +292,7 @@ impl<'a> Quads<'a> {
             sharp: BTreeMap::new(),
             around: Vec::new(),
             asked: BTreeMap::new(),
-            strict: self.strict,
+            limits: self.limits,
         };
         let mut middles: BTreeMap<Ends, usize> = BTreeMap::new();
         for f in 0..self.faces.len() {
@@ -892,23 +937,30 @@ impl<'a> Quads<'a> {
     /// Moves each free point toward where the quads around it would have it to be rectangles,
     /// on the source.
     pub(super) fn even_out(&mut self, rounds: usize, ask: Ask<'_>) -> Result<()> {
+        let faces: Vec<usize> = (0..self.faces.len()).filter(|&f| self.alive(f)).collect();
+        let points: Vec<usize> = (0..self.points.len()).collect();
+        self.even_out_part(&faces, &points, rounds, ask)
+    }
+
+    /// [`Self::even_out`] of `points` alone, `faces` those around them.
+    pub(super) fn even_out_part(
+        &mut self,
+        faces: &[usize],
+        points: &[usize],
+        rounds: usize,
+        ask: Ask<'_>,
+    ) -> Result<()> {
+        let mut wanted: Vec<Option<[Vec3; 4]>> = vec![None; self.faces.len()];
+        let mut followed = vec![false; self.faces.len()];
         for _ in 0..rounds {
             ask()?;
-            let wanted: Vec<Option<[Vec3; 4]>> = (0..self.faces.len())
-                .map(|f| {
-                    if self.alive(f) {
-                        self.rectangle(f)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            let followed: Vec<bool> = if self.strict {
-                (0..self.faces.len()).map(|f| self.follows(f)).collect()
-            } else {
-                Vec::new()
-            };
-            for p in 0..self.points.len() {
+            for &f in faces {
+                put(&mut wanted, f, self.rectangle(f));
+                if self.limits.is_some() {
+                    put(&mut followed, f, self.follows(f));
+                }
+            }
+            for &p in points {
                 let Place::Facet(facet) = self.place(p) else {
                     continue;
                 };
@@ -981,7 +1033,7 @@ impl<'a> Quads<'a> {
             .count();
         let off = (count / asked.max(1) as f64).max(asked as f64 / count);
         // (within a factor of 1.5 every count will do)
-        let off = FAR_OFF * (off - 1.5).max(0.0);
+        let off = (off - 1.5).max(0.0);
         odd as f64 / count + (skew / count).sqrt() + self.unsound() as f64 + off
     }
 

@@ -130,6 +130,9 @@ pub struct CageOptions {
     /// The cage is the mesh's own facets, its limit surface flat faces: for a mesh whose smooth
     /// patches make no body.
     pub flat: bool,
+    /// The limit surface is wanted as few large sheets of about one size ([`MeshCage::sheets`]): [`Self::faces`] is
+    /// then about how many, and the cage has more faces than that.
+    pub sheets: bool,
 }
 
 /// How far a cage's limit surface and its mesh are apart (mm), at the samples measured.
@@ -167,6 +170,20 @@ pub struct MeshCage {
     /// The small damage of the mesh that was put right first: the deviation is that from the mesh
     /// so tidied.
     pub tidied: Tidied,
+    /// Its limit surface as B-spline sheets, where [`CageOptions::sheets`] asked for them and it
+    /// could be made of large ones.
+    pub sheets: Vec<CageSheet>,
+}
+
+/// A part of a cage's limit surface: a bicubic B-spline surface, trimmed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CageSheet {
+    /// Its knots along u and v, the end ones four times over.
+    pub knots: [Vec<f64>; 2],
+    /// Its control points (mm), u fastest.
+    pub points: Vec<Vec3>,
+    /// Its closed boundary in (u, v).
+    pub wire: Vec<[f64; 2]>,
 }
 
 /// Why a kernel gave no fitted or repaired mesh ([`MeshFit`]), in the kernel's own words.

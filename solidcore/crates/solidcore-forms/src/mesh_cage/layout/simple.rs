@@ -23,18 +23,67 @@ use super::quads::{edges, ends, turns_of, Closing, Quads};
 /// 0.5 of three quads around a tube, so four stay, and below the 0.57 of six around a ball.
 const SOUND: f64 = 0.52;
 
-/// What a strip that leaves the points more regular by one is worth, in mean widths of a quad.
-const REGULAR: f64 = 0.15;
+/// How near the source large quads stay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Limits {
+    /// The least soundness.
+    sound: f64,
+    /// How far the middle of a side may be from the source, in its lengths.
+    side: f64,
+    /// How far that of a quad may be, in its diagonals.
+    middle: f64,
+}
 
-/// The least soundness of the quads around a closed quad, unless it was less before: they even
-/// out after.
-const LEAST: f64 = 0.35;
+/// Limits to keep to, each looser than the one before and used where that leaves too many quads.
+/// Four quads around a tube are 0.21 off at their sides, six around a ball 0.26 in their middles,
+/// three around a tube 0.29 at their sides; one across the stump of a tube is 0.5 off.
+const LIMITS: [Limits; 3] = [
+    Limits {
+        sound: 0.35,
+        side: 0.25,
+        middle: 0.3,
+    },
+    Limits {
+        sound: 0.25,
+        side: 0.32,
+        middle: 0.4,
+    },
+    Limits {
+        sound: 0.2,
+        side: 0.4,
+        middle: 0.45,
+    },
+];
 
-/// How far the middle of a side may be from the source, in its lengths, and that of a quad, in
-/// diagonals: more than for four quads around a tube (0.21) and six around a ball (0.26), less than
-/// for three (0.29) and one across a tube (0.5).
-const SIDE_OFF: f64 = 0.25;
-const MIDDLE_OFF: f64 = 0.3;
+/// How quads are made fewer.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Way {
+    /// What a change that leaves the points more regular by one is worth, in mean widths of a
+    /// quad.
+    regular: f64,
+    /// The part of the quads closed at a time.
+    part: usize,
+}
+
+/// Ways that each do best for some meshes: by chance, so all are tried.
+pub(super) const WAYS: [Way; 4] = [
+    Way {
+        regular: 0.15,
+        part: 8,
+    },
+    Way {
+        regular: 0.4,
+        part: 8,
+    },
+    Way {
+        regular: 0.15,
+        part: 16,
+    },
+    Way {
+        regular: 0.4,
+        part: 16,
+    },
+];
 
 /// What may be lost by closing a quad: how much farther from what they ask the counts of quads
 /// around its corners may be, squared.
@@ -44,11 +93,8 @@ const WORST: i64 = -7;
 /// and none of them follows it well.
 const SMALL: f64 = 0.8;
 
-/// The part of the quads closed at a time.
-const PART: usize = 8;
-
 /// How often all strips and quads are looked at.
-const PASSES: usize = 60;
+const PASSES: usize = 80;
 
 /// A strip of quads: the ends of each side it crosses, on its one and its other long side.
 struct Strip {
@@ -58,29 +104,34 @@ struct Strip {
 
 impl Quads<'_> {
     /// Closes strips and quads until about `target` quads are left or no more can be closed.
-    pub(super) fn simplify(&mut self, target: usize, ask: Ask<'_>) -> Result<()> {
-        self.strict = true;
+    pub(super) fn simplify(&mut self, target: usize, way: Way, ask: Ask<'_>) -> Result<()> {
+        let mut looser = LIMITS.into_iter();
+        self.limits = looser.next();
         for _ in 0..PASSES {
             let had = self.living();
             if had <= target {
                 break;
             }
-            self.close_strips(target, ask)?;
+            self.close_strips(target, way, ask)?;
             let left = self.living();
             // a part at a time, so that what is left can even out
-            self.close_quads(target.max(left - left / PART), ask)?;
+            self.close_quads(target.max(left - left / way.part.max(2)), way, ask)?;
             self.even_out(4, ask)?;
             self.tidy_followed(ask)?;
             self.even_out(2, ask)?;
-            if self.living() == had {
-                break;
+            // (a few closed in a pass are not worth more like it)
+            if self.living() + had / 50 >= had {
+                let Some(limits) = looser.next() else {
+                    break;
+                };
+                self.limits = Some(limits);
             }
         }
         self.even_out(30, ask)
     }
 
     /// Closes quads, those of the shortest diagonals first, until `target` are left.
-    fn close_quads(&mut self, target: usize, ask: Ask<'_>) -> Result<()> {
+    fn close_quads(&mut self, target: usize, way: Way, ask: Ask<'_>) -> Result<()> {
         let mut found = Vec::new();
         let (mut whole, mut count) = (0.0, 0.0);
         for f in (0..self.faces.len()).filter(|&f| self.alive(f)) {
@@ -96,7 +147,7 @@ impl Quads<'_> {
         }
         let mean = f64::max(whole / f64::max(count, 1.0), f64::MIN_POSITIVE);
         let cost = |&(long, regular, ..): &(f64, i64, usize, [usize; 4])| {
-            long / mean - REGULAR * regular as f64
+            long / mean - way.regular * regular as f64
         };
         found.sort_by(|a, b| cost(a).total_cmp(&cost(b)));
         let mut left = self.living();
@@ -118,15 +169,15 @@ impl Quads<'_> {
             if gain.regular <= WORST {
                 continue;
             }
-            let small = long < SMALL * mean && gain.regular >= 0;
+            let small = long < SMALL * mean;
             left -= usize::from(self.close_followed(&closing, corners, small));
         }
         Ok(())
     }
 
     /// Closes strips, the narrowest first, until about `target` quads are left.
-    fn close_strips(&mut self, target: usize, ask: Ask<'_>) -> Result<()> {
-        let mut strips = self.strips();
+    fn close_strips(&mut self, target: usize, way: Way, ask: Ask<'_>) -> Result<()> {
+        let mut strips = self.strips(way);
         strips.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut left = self.living();
         for (_, face, side) in strips {
@@ -220,7 +271,8 @@ impl Quads<'_> {
     /// Whether quad `f` is sound and near the source all over: its middle and those of its sides
     /// are close to it for its size. One across the stump of a leg is not.
     pub(super) fn follows(&self, f: usize) -> bool {
-        if self.sound(f) < LEAST {
+        let limits = self.limits.unwrap_or(LIMITS[0]);
+        if self.sound(f) < limits.sound {
             return false;
         }
         let face = self.face(f);
@@ -231,11 +283,16 @@ impl Quads<'_> {
         let sides = edges(face).into_iter().any(|side| {
             let [p, q] = side.map(|p| self.point(p));
             !self.sharp.contains_key(&side)
-                && far(side, (p + q) * 0.5, SIDE_OFF * (p - q).length())
+                && far(side, (p + q) * 0.5, limits.side * (p - q).length())
         });
         let [a, b, c, d] = face.map(|p| self.point(p));
         let across = f64::max((a - c).length(), (b - d).length());
-        !sides && !far([face[0], face[2]], (a + b + c + d) * 0.25, MIDDLE_OFF * across)
+        !sides
+            && !far(
+                [face[0], face[2]],
+                (a + b + c + d) * 0.25,
+                limits.middle * across,
+            )
     }
 
     fn living(&self) -> usize {
@@ -244,7 +301,7 @@ impl Quads<'_> {
 
     /// Every strip once, by one of its quads and the side it is entered by, with its cost: how
     /// wide it is against the mean, less what it makes regular.
-    fn strips(&self) -> Vec<(f64, usize, usize)> {
+    fn strips(&self, way: Way) -> Vec<(f64, usize, usize)> {
         let mut met: BTreeSet<[usize; 2]> = BTreeSet::new();
         let (mut whole, mut count) = (0.0, 0.0);
         let mut found = Vec::new();
@@ -265,14 +322,18 @@ impl Quads<'_> {
                     .iter()
                     .map(|&[a, b]| (self.point(a) - self.point(b)).length())
                     .sum();
-                let change: i64 = strip.pairs.iter().map(|&pair| self.less_regular(pair)).sum();
+                let change: i64 = strip
+                    .pairs
+                    .iter()
+                    .map(|&pair| self.less_regular(pair))
+                    .sum();
                 found.push((wide / strip.pairs.len().max(1) as f64, change, f, side));
             }
         }
         let mean = f64::max(whole / f64::max(count, 1.0), f64::MIN_POSITIVE);
         found
             .into_iter()
-            .map(|(wide, change, f, side)| (wide / mean + REGULAR * change as f64, f, side))
+            .map(|(wide, change, f, side)| (wide / mean + way.regular * change as f64, f, side))
             .collect()
     }
 
@@ -350,10 +411,13 @@ impl Quads<'_> {
             .flatten()
             .flat_map(|&p| self.around(p).iter().copied())
             .collect();
-        let before = near.iter().fold(1.0, |least, &f| f64::min(least, self.sound(f)));
+        let before = near
+            .iter()
+            .fold(1.0, |least, &f| f64::min(least, self.sound(f)));
         let had = near.iter().filter(|&&f| !self.follows(f)).count();
         made.replace(&strip.faces, &[]);
-        let onto: BTreeMap<usize, usize> = touched.iter().map(|&(from, to, ..)| (from, to)).collect();
+        let onto: BTreeMap<usize, usize> =
+            touched.iter().map(|&(from, to, ..)| (from, to)).collect();
         for &(from, to, point, place) in &touched {
             for g in made.around(from).to_vec() {
                 let face = made.face(g).map(|p| if p == from { to } else { p });
@@ -369,7 +433,9 @@ impl Quads<'_> {
         if !ends().all(|p| made.is_fan(p)) {
             return Ok(None);
         }
-        made.even_out(3, ask)?;
+        let joined: Vec<usize> = ends().collect();
+        let around: Vec<usize> = made.near(&joined).into_iter().collect();
+        made.even_out_part(&around, &joined, 3, ask)?;
         let left = near.into_iter().filter(|&f| made.alive(f));
         let (mut after, mut bad) = (1.0, 0);
         for f in left {
@@ -384,7 +450,9 @@ impl Quads<'_> {
     fn joined(&self, [a, b]: [usize; 2]) -> Option<(usize, usize, Vec3, Place)> {
         match (self.place(a), self.place(b)) {
             (Place::Facet(facet), Place::Facet(_)) => {
-                let near = self.source.settle(facet, (self.point(a) + self.point(b)) * 0.5);
+                let near = self
+                    .source
+                    .settle(facet, (self.point(a) + self.point(b)) * 0.5);
                 Some((a, b, near.point, Place::Facet(near.facet)))
             }
             (Place::Facet(_), held) => Some((a, b, self.point(b), held)),
@@ -405,7 +473,10 @@ impl Quads<'_> {
         let mut gone = BTreeMap::new();
         for (&[a, b], &(curve, start, end)) in &self.sharp {
             if now(a) == now(b) {
-                gone.insert(if onto.contains_key(&a) { a } else { b }, (curve, start, end));
+                gone.insert(
+                    if onto.contains_key(&a) { a } else { b },
+                    (curve, start, end),
+                );
             }
         }
         let mut sharp = BTreeMap::new();
@@ -426,7 +497,10 @@ impl Quads<'_> {
                     }
                 }
             }
-            if sharp.insert(ends(now(a), now(b)), (curve, first, last)).is_some() {
+            if sharp
+                .insert(ends(now(a), now(b)), (curve, first, last))
+                .is_some()
+            {
                 return false;
             }
         }

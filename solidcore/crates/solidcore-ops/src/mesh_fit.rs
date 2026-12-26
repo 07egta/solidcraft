@@ -148,6 +148,19 @@ pub struct MeshCage {
     pub flat: bool,
     /// The small damage of the mesh that was put right first.
     pub tidied: Tidied,
+    /// Its limit surface as B-spline sheets, where [`CageOptions::sheets`] asked for them.
+    pub sheets: Vec<CageSheet>,
+}
+
+/// A part of a cage's limit surface: a bicubic B-spline surface, trimmed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CageSheet {
+    /// Its knots along u and v, the end ones four times over.
+    pub knots: [Vec<f64>; 2],
+    /// Its control points (mm), u fastest.
+    pub points: Vec<Vec3>,
+    /// Its closed boundary in (u, v), counter-clockwise.
+    pub wire: Vec<[f64; 2]>,
 }
 
 /// A quad control cage whose limit surface follows the mesh `triangles` over `positions`, closed
@@ -188,6 +201,15 @@ pub fn cage_mesh(
         rounds: made.rounds,
         flat: made.flat,
         tidied: made.tidied,
+        sheets: made
+            .sheets
+            .into_iter()
+            .map(|sheet| CageSheet {
+                knots: sheet.knots,
+                points: sheet.points.into_iter().map(record_vec3).collect(),
+                wire: sheet.wire,
+            })
+            .collect(),
     })
 }
 
@@ -212,6 +234,7 @@ mod tests {
             crease_angle: 0.5,
             tolerance: 0.1,
             flat: false,
+            sheets: false,
         };
         let run = |triangles: &[[u32; 3]], options: &CageOptions, stop: bool| {
             cage_mesh(&positions, triangles, options, &|| stop)

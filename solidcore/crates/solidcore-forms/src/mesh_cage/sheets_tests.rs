@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use solidcore_kernel::math::det::{cos, sin};
 
@@ -105,7 +105,9 @@ fn right(cage: &ControlCage, open: usize) -> Vec<Sheet> {
             assert!(inside.windows(3).all(|k| k[0] < k[2]), "{knots:?}");
         }
     }
-    let all: BTreeSet<_> = (0..net.points as u32).map(|v| key(at(&limits, v))).collect();
+    let all: BTreeSet<_> = (0..net.points as u32)
+        .map(|v| key(at(&limits, v)))
+        .collect();
     assert!(met.len() >= all.len());
     let faces: f64 = made.iter().map(|s| size(s)[0] * size(s)[1]).sum();
     assert_eq!(faces, cage.faces.len() as f64);
@@ -131,49 +133,47 @@ fn right(cage: &ControlCage, open: usize) -> Vec<Sheet> {
     made
 }
 
-/// The box has uneven points at its eight corners alone, so each side is one sheet: three cells
-/// each way, the outer ones with a line more at 1/8, 1/4 and 1/2 from the corners.
+/// Each of the 54 cells of a box is a sheet. The middle one of a side has no uneven point: one
+/// bicubic piece. One at a corner of the box has a line more at 1/8, 1/4 and 1/2 from there.
 #[test]
-fn a_boxs_sides_are_a_sheet_each() {
+fn each_quad_of_a_box_is_a_sheet() {
     let made = right(&cube(3), 0);
-    assert_eq!(made.len(), 6);
-    for sheet in &made {
-        assert_eq!(size(sheet), [3.0, 3.0]);
-        assert_eq!(sheet.wire.len(), 4);
-    }
+    assert_eq!(made.len(), 54);
+    let plain = made.iter().filter(|sheet| sheet.points.len() == 16);
+    assert_eq!(plain.count(), 6 * 5);
 }
 
-/// With no uneven point, an open sheet of bicubic pieces is one spline with a knot a line of the
-/// cage: 7 by 5 control points for 4 by 2 quads. Its corners are sharp.
+/// With no uneven point each quad of an open grid is one bicubic piece, 4 by 4 control points.
+/// The boundary has 2 (4 + 2) pieces. Its corners are sharp.
 #[test]
-fn an_open_grid_is_one_spline() {
+fn an_open_grid_is_plain_pieces() {
     let place = |i: f64, j: f64| Vec3::new(i, j, 0.3 * sin(i + 2.0 * j));
     let mut cage = grid([4, 2], [false, false], place);
     cage.vertices = [0, 4, 10, 14].map(|v| (v, 10.0)).into();
-    let made = right(&cage, 4);
-    assert_eq!(made.len(), 1);
-    assert_eq!(made[0].points.len(), 7 * 5);
-    let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0, 4.0];
-    assert_eq!(made[0].knots[0], knots);
+    let made = right(&cage, 12);
+    assert_eq!(made.len(), 8);
+    for sheet in &made {
+        assert_eq!(sheet.points.len(), 16);
+        assert_eq!(sheet.knots[0], [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    }
 }
 
-/// A sheet does not meet itself round a torus, and a crease is a side of the sheets beside it.
+/// The sheets of a torus close around it both ways, with a crease around it or none.
 #[test]
-fn a_ring_is_cut_and_a_crease_is_not_crossed() {
+fn a_ring_closes_with_and_without_a_crease() {
     let torus = |i: f64, j: f64| {
-        let (a, b) = (i * std::f64::consts::TAU / 9.0, j * std::f64::consts::TAU / 6.0);
+        let (a, b) = (
+            i * std::f64::consts::TAU / 9.0,
+            j * std::f64::consts::TAU / 6.0,
+        );
         let r = 5.0 + 2.0 * cos(b);
         Vec3::new(r * cos(a), r * sin(a), 2.0 * sin(b))
     };
     let mut cage = grid([9, 6], [true, true], torus);
-    let whole = right(&cage, 0).len();
-    assert!((4..=6).contains(&whole), "{whole}");
+    assert_eq!(right(&cage, 0).len(), 54);
     let crease = (0..9).map(|i| ([i.min((i + 1) % 9), i.max((i + 1) % 9)], 10.0));
     cage.edges = crease.collect();
-    for sheet in right(&cage, 0) {
-        let [w, h] = size(&sheet);
-        assert!(w.min(h) <= 6.0);
-    }
+    assert_eq!(right(&cage, 0).len(), 54);
 }
 
 /// A box divided evenly has the six sheets of the box, a quad of it 1 long, with a knot at each
@@ -192,7 +192,10 @@ fn a_divided_cage_has_the_sheets_of_its_large_quads() {
         assert_eq!(size(sheet), [1.0, 1.0]);
         assert_eq!(sheet.wire.len(), 4);
         for knots in &sheet.knots {
-            assert!([0.25, 0.5, 0.75].iter().all(|k| knots.contains(k)), "{knots:?}");
+            assert!(
+                [0.25, 0.5, 0.75].iter().all(|k| knots.contains(k)),
+                "{knots:?}"
+            );
         }
     }
     let odd = sheets(&cube(3), 1, &go());

@@ -341,11 +341,17 @@ body; a mesh of several separate bodies is refused. The painting and fitting com
 
 **NURBS** (`method: "nurbs"`) covers the whole mesh with smooth patches, for scans and sculpted
 shapes that no plane or cylinder describes. It lays a cage of four-sided faces over the mesh, fits
-the cage's smooth surface to it and makes that surface into NURBS faces sewn along their edges. A
+the cage's smooth surface to it and makes that surface into NURBS faces sewn along their edges. The
+faces are few, large and of about one size, in rows that run along the shape and across it, so that
+they can be edited one by one: some tens over a simple shape, more over one with limbs and small
+parts. A model drawn with few large quads keeps its own: they become the faces of the smooth surface
+through its points, four at a time as one where they all fit together so, with no sharp edges but
+round rims. Where more detail is needed a face gets more control points rather than being split, and neighbours meet smoothly everywhere but at sharp edges. A
 closed mesh gives a solid, with a lump for each separate part; an open mesh gives a surface body.
-`faces` asks for about so many patches (6 to 6000); without it the method makes as few as come
-within the tolerance. An edge of the mesh where two triangles turn by more than `crease_angle` (30°
-unless given) stays a sharp edge; 180° keeps none. The reply gives how far the patches are from the
+`faces` asks for about so many faces (6 to 6000, about 48 unless given); a shape that needs more to be
+followed gets more. Where the large faces make no valid body, smaller ones cover the mesh: as few as
+come within the tolerance, or about `faces`. An edge of the mesh where two triangles turn by more
+than `crease_angle` (30° unless given) stays a sharp edge; 180° keeps none. The reply gives how far the patches are from the
 mesh, both ways, measured at samples rather than proved. When that is more than the tolerance the
 body is made all the same, and the feature's warning gives the distance and what to change.
 Where a patch would fold over itself, in a sharp notch of a ragged hole say, it is made flat with

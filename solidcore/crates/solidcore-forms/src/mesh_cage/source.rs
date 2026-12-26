@@ -170,6 +170,55 @@ impl SourceMesh {
         Self::built(positions, triangles, &Creases::Marked(marked), ask)
     }
 
+    /// This mesh with the creases smooth that hang together in runs shorter than `longest`; `None`
+    /// where it has none.
+    ///
+    /// # Errors
+    /// `ask`'s.
+    pub(super) fn without_short_creases(&self, longest: f64, ask: Ask<'_>) -> Result<Option<Self>> {
+        let mut edges = self.edges.clone();
+        let least = longest.max(SCRAP * self.diagonal);
+        if !without_scraps(&self.points, &mut edges, least / self.diagonal, longest) {
+            return Ok(None);
+        }
+        self.with_creases(&edges, ask).map(Some)
+    }
+
+    /// This mesh with those of its creases smooth that turn by less than `least` (radians), and
+    /// then all but smooth rings, as the rims of a tube are.
+    ///
+    /// # Errors
+    /// `ask`'s.
+    pub(super) fn without_slight_creases(&self, least: f64, ask: Ask<'_>) -> Result<Self> {
+        let normal = |f: usize| self.normals.get(f).copied().unwrap_or(Vec3::ZERO);
+        let most = det::cos(least);
+        let mut edges = self.edges.clone();
+        for edge in &mut edges {
+            if let [Some(f), Some(g)] = edge.facets {
+                edge.sharp &= normal(f).dot(normal(g)) < most;
+            }
+        }
+        rings_only(&self.points, &mut edges);
+        self.with_creases(&edges, ask)
+    }
+
+    /// This mesh with the creases of `edges`, its own but for that.
+    fn with_creases(&self, edges: &[SourceEdge], ask: Ask<'_>) -> Result<Self> {
+        let point = |p: usize| self.points.get(p).copied().unwrap_or(Vec3::ZERO);
+        let sharp = || edges.iter().filter(|e| e.sharp);
+        let held: BTreeSet<usize> = sharp().flat_map(|e| e.ends).collect();
+        let corner = |p: &usize| self.corners.get(*p) == Some(&true);
+        let marked = Marked::new(
+            sharp().map(|e| e.ends.map(point)),
+            held.iter().copied().filter(corner).map(point),
+            self.corner_angle,
+        );
+        let positions: Vec<[f64; 3]> = self.points.iter().map(|p| p.to_array()).collect();
+        // (below 12 * MAX_SOURCE_TRIANGLES)
+        let facets: Vec<[u32; 3]> = self.facets.iter().map(|f| f.map(|p| p as u32)).collect();
+        Self::with_marked(&positions, &facets, &marked, ask)
+    }
+
     fn built(
         positions: &[[f64; 3]],
         triangles: &[[u32; 3]],
@@ -214,7 +263,7 @@ impl SourceMesh {
                 }
                 .keep_real(&mut edges, *angle);
                 without_loose_ends(&mut edges, &turns, *angle);
-                without_scraps(&points, &mut edges);
+                without_scraps(&points, &mut edges, SCRAP, 0.0);
             }
             Creases::Marked(marked) => {
                 for edge in &mut edges {
@@ -687,7 +736,7 @@ impl Broad<'_> {
             across = across * -1.0;
         }
         let mut sums = [Vec3::ZERO; 2];
-        let mut met: std::collections::BTreeSet<usize> = pair.into_iter().collect();
+        let mut met: BTreeSet<usize> = pair.into_iter().collect();
         let mut list = pair.to_vec();
         let mut next = 0;
         while let Some(&f) = list.get(next) {
@@ -754,19 +803,56 @@ fn without_loose_ends(edges: &mut [SourceEdge], turns: &[f64], crease_angle: f64
     }
 }
 
+/// The most a ring of creases turns at a point of it (radians).
+const RING_TURN: f64 = 1.2;
+
+/// Makes smooth the sharp edges that hang together in anything but a smooth ring.
+fn rings_only(points: &[Vec3], edges: &mut [SourceEdge]) {
+    let inside = |e: &SourceEdge| e.sharp && !e.facets.contains(&None);
+    let sharp: Vec<SourceEdge> = edges.iter().filter(|e| inside(e)).cloned().collect();
+    let corners = corners_of(points, &sharp, RING_TURN);
+    let mut at_point = BTreeMap::<usize, Vec<usize>>::new();
+    for (i, edge) in sharp.iter().enumerate() {
+        for p in edge.ends {
+            at_point.entry(p).or_default().push(i);
+        }
+    }
+    // from each point no ring has, along all that hangs on it
+    let mut gone = vec![false; sharp.len()];
+    let mut list: Vec<usize> = (0..points.len())
+        .filter(|&p| corners.get(p) == Some(&true))
+        .collect();
+    while let Some(p) = list.pop() {
+        for &i in at_point.get(&p).into_iter().flatten() {
+            if let (Some(gone @ false), Some(edge)) = (gone.get_mut(i), sharp.get(i)) {
+                *gone = true;
+                list.extend(edge.ends);
+            }
+        }
+    }
+    let mut gone = gone.into_iter();
+    for edge in edges.iter_mut().filter(|e| inside(e)) {
+        edge.sharp = gone.next() != Some(true);
+    }
+}
+
 /// The longest run of creases taken for noise, as a share of the mesh's diagonal.
 const SCRAP: f64 = 0.05;
 
 /// Makes smooth the sharp edges that hang together in a short run with loose ends: a scan's noise
 /// leaves such scraps, and a small feature's edges close around it.
-fn without_scraps(points: &[Vec3], edges: &mut [SourceEdge]) {
+///
+/// Those shorter than `share` of the diagonal go, and those that close around something where they
+/// are shorter than `closed`. Whether any went is returned.
+fn without_scraps(points: &[Vec3], edges: &mut [SourceEdge], share: f64, closed: f64) -> bool {
     let at = |p: usize| points.get(p).copied().unwrap_or(Vec3::ZERO);
     let (mut low, mut high) = (at(0), at(0));
     for &p in points {
         low = Vec3::new(low.x.min(p.x), low.y.min(p.y), low.z.min(p.z));
         high = Vec3::new(high.x.max(p.x), high.y.max(p.y), high.z.max(p.z));
     }
-    let longest = SCRAP * (high - low).length();
+    let longest = share * (high - low).length();
+    let mut any = false;
     let inside = |e: &SourceEdge| e.sharp && !e.facets.contains(&None);
     let mut at_point = BTreeMap::<usize, Vec<usize>>::new();
     for (i, edge) in edges.iter().enumerate().filter(|(_, e)| inside(e)) {
@@ -780,7 +866,7 @@ fn without_scraps(points: &[Vec3], edges: &mut [SourceEdge]) {
             continue;
         }
         let mut run = vec![start];
-        let mut ends = std::collections::BTreeSet::new();
+        let mut ends = BTreeSet::new();
         let (mut next, mut length) = (0, 0.0);
         if let Some(met) = met.get_mut(start) {
             *met = true;
@@ -800,7 +886,9 @@ fn without_scraps(points: &[Vec3], edges: &mut [SourceEdge]) {
             }
         }
         // (a run without a loop has one point more than edges)
-        if length < longest && ends.len() > run.len() {
+        let loose = length < longest && ends.len() > run.len();
+        if loose || length < closed {
+            any = true;
             for i in run {
                 if let Some(edge) = edges.get_mut(i) {
                     edge.sharp = false;
@@ -808,6 +896,7 @@ fn without_scraps(points: &[Vec3], edges: &mut [SourceEdge]) {
             }
         }
     }
+    any
 }
 
 /// Which points are corners.

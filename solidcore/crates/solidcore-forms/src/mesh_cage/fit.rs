@@ -33,7 +33,7 @@ use patches::{evaluate, hinted, Patches};
 use solve::{Between, Fairness, Problem};
 use targets::{facet_samples, unit, FacetSample, Features, Follows, Pull};
 
-pub use sheets::{count, sheets, Sheet};
+pub use sheets::{sheets, Sheet};
 pub(super) use unfold::unfolded;
 
 /// The most sides the faces of a cage have together: twice what a cage of quads of
@@ -50,18 +50,38 @@ const FARTHEST: f64 = 10.0;
 const SAMPLES_A_FACE: f64 = 24.0;
 const LEAST_SAMPLES: f64 = 10_000.0;
 
-/// The part of the tolerance that is near enough: the rounds end there.
-const ENOUGH: f64 = 0.3;
-
-/// The most rounds, and how many of them may pass without the largest distance falling by a
-/// hundredth.
+/// The most rounds.
 const MOST_ROUNDS: usize = 16;
-const STALE_ROUNDS: usize = 3;
 
-/// The fairness term's weight in the first round, its share in each next one, and the least.
+/// The fairness term's weight in the first round, and its share in each next one.
 const FAIR_FIRST: f64 = 1e-2;
 const FAIR_FALL: f64 = 0.25;
-const FAIR_LEAST: f64 = 1e-5;
+
+/// What a fit is for, and so where it ends.
+#[derive(Clone, Copy, Debug)]
+pub struct Aim {
+    /// The part of the tolerance that is near enough: the rounds end there.
+    enough: f64,
+    /// How many rounds may pass without the largest distance falling by a hundredth.
+    stale: usize,
+    /// The least weight of the fairness term.
+    fair: f64,
+}
+
+impl Aim {
+    /// As near to the mesh as the cage can be.
+    pub const NEAR: Self = Self {
+        enough: 0.3,
+        stale: 3,
+        fair: 1e-5,
+    };
+    /// Within the tolerance, and else smooth: small dents and facets of the mesh do not show.
+    pub const SMOOTH: Self = Self {
+        enough: 0.7,
+        stale: 1,
+        fair: 1e-3,
+    };
+}
 
 /// The share of a sample's move along the mesh in what is made small.
 const SLIDE: f64 = 0.05;
@@ -75,6 +95,9 @@ const FACING: f64 = -0.2;
 
 /// Steps from the cage's points to those whose limit points they are.
 const START_STEPS: usize = 5;
+
+/// Those for a surface through a model's own points: what they leave is not to be seen.
+const THROUGH_STEPS: usize = 12;
 
 /// `cage` with its points moved so its limit surface follows `source`, and how far they are apart:
 /// at the refined cage's vertices, sides and quads on the limit surface, each to its nearest
@@ -96,6 +119,7 @@ pub fn fit(
     source: &SourceMesh,
     mut cage: ControlCage,
     tolerance: f64,
+    aim: Aim,
     ask: Ask<'_>,
 ) -> Result<(ControlCage, Deviation)> {
     ask()?;
@@ -113,9 +137,47 @@ pub fn fit(
     let net = Net::of(&cage)?;
     let refined = Refined::new(&net, levels(sides), ask)?;
     let work = Work::new(source, &cage, &net, &refined, ask)?;
-    cage.points = work.rounds(&cage.points, tolerance, ask)?;
+    cage.points = work.rounds(&cage.points, tolerance, aim, ask)?;
     let deviation = measure::measure(source, &refined, &cage.points, ask)?;
     Ok((cage, deviation))
+}
+
+/// `cage` with its points moved so that its limit surface goes through where they were, about, and
+/// how far that is from `source`.
+///
+/// # Errors
+/// [`fit`]'s.
+pub fn through(
+    source: &SourceMesh,
+    mut cage: ControlCage,
+    ask: Ask<'_>,
+) -> Result<(ControlCage, Deviation)> {
+    ask()?;
+    let sides: usize = cage.faces.iter().map(Vec::len).sum();
+    if sides > MOST_SIDES {
+        return Err(bad("the cage has too many faces"));
+    }
+    cage.step(&cage.links()?)?;
+    let refined = Refined::new(&Net::of(&cage)?, levels(sides), ask)?;
+    cage.points = moved(&refined, &cage.points, THROUGH_STEPS);
+    let deviation = measure::measure(source, &refined, &cage.points, ask)?;
+    Ok((cage, deviation))
+}
+
+/// About the control points whose limit points are at `places`: some `steps` of adding what each
+/// limit point is off by. The weights of a limit point on its own control point are the largest,
+/// so each step leaves less.
+fn moved(refined: &Refined, places: &[Vec3], steps: usize) -> Vec<Vec3> {
+    let mut points = places.to_vec();
+    for _ in 0..steps {
+        let reached: Vec<Vec3> = (0..places.len())
+            .map(|v| net::placed(refined.limits.row(v), &points))
+            .collect();
+        for ((p, &place), at) in points.iter_mut().zip(places).zip(reached) {
+            *p += place - at;
+        }
+    }
+    points
 }
 
 /// How often a cage whose faces have `sides` sides together is refined.
@@ -202,13 +264,13 @@ impl<'a> Work<'a> {
     }
 
     /// The control points of the best round.
-    fn rounds(&self, cage: &[Vec3], tolerance: f64, ask: Ask<'_>) -> Result<Vec<Vec3>> {
+    fn rounds(&self, cage: &[Vec3], tolerance: f64, aim: Aim, ask: Ask<'_>) -> Result<Vec<Vec3>> {
         let own: Vec<Vec3> = cage
             .iter()
             .zip(&self.pins)
             .map(|(&p, pin)| pin.unwrap_or(p))
             .collect();
-        let through = self.through(&own);
+        let through = moved(self.refined, &own, START_STEPS);
         let (mut points, mut drawn) = (own, None);
         for start in [points.clone(), through] {
             let met = self.draw(&start, drawn.as_ref(), ask)?;
@@ -226,7 +288,7 @@ impl<'a> Work<'a> {
         let mut fair = FAIR_FIRST;
         let mut stale = 0;
         for _ in 0..MOST_ROUNDS {
-            if best.1 <= ENOUGH * tolerance || stale >= STALE_ROUNDS {
+            if best.1 <= aim.enough * tolerance || stale >= aim.stale {
                 break;
             }
             let problem = Problem {
@@ -253,25 +315,9 @@ impl<'a> Work<'a> {
             if drawn.worst < best.1 {
                 best = (points.clone(), drawn.worst);
             }
-            fair = f64::max(fair * FAIR_FALL, FAIR_LEAST);
+            fair = f64::max(fair * FAIR_FALL, aim.fair);
         }
         Ok(best.0)
-    }
-
-    /// About the control points whose limit points are at `places`: a few steps of adding what
-    /// each limit point is off by. The weights of a limit point on its own control point are the
-    /// largest, so each step leaves less.
-    fn through(&self, places: &[Vec3]) -> Vec<Vec3> {
-        let mut points = places.to_vec();
-        for _ in 0..START_STEPS {
-            let reached: Vec<Vec3> = (0..places.len())
-                .map(|v| net::placed(self.refined.limits.row(v), &points))
-                .collect();
-            for ((p, &place), at) in points.iter_mut().zip(places).zip(reached) {
-                *p += place - at;
-            }
-        }
-        points
     }
 
     /// Finds what draws each sample when the control points are at `points`. What drew them

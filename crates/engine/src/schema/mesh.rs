@@ -56,8 +56,8 @@ pub struct MeshConvertParams {
     /// Default: false, the mesh as it is.
     #[serde(default)]
     pub repair: Option<bool>,
-    /// The `nurbs` method only: about how many patches to make, from 6 to 6000. Default: as few as
-    /// come within `tolerance`.
+    /// The `nurbs` method only: about how many faces to make, from 6 to 6000; a shape that needs
+    /// more to be followed gets more, and a model of few quads keeps its own. Default: 48.
     #[serde(default)]
     #[schemars(range(min = 6, max = 6000))]
     pub faces: Option<u32>,

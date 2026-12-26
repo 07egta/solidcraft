@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use solidcore_kernel::{Result, SolidError};
 
 use crate::form_limit::ControlCage;
+use fit::Aim;
 
 pub mod fit;
 mod flat;
@@ -151,7 +152,7 @@ pub fn cage_of_mesh(
         rounds += 1;
         let fitted = layout::lay_out(&source, faces, ask).and_then(|laid| {
             let count = laid.faces.len();
-            let (cage, deviation) = fit::fit(&source, laid, options.tolerance, ask)?;
+            let (cage, deviation) = fit::fit(&source, laid, options.tolerance, Aim::NEAR, ask)?;
             Ok((count, fit::unfolded(&source, cage, deviation, ask)?))
         });
         let (count, (cage, deviation)) = match fitted {
@@ -214,13 +215,21 @@ fn large(
     tidied: Tidied,
     ask: Ask<'_>,
 ) -> Result<Option<MeshCage>> {
+    if let Some((cage, steps)) = layout::own_faces(source, ask)? {
+        let made = fit::through(source, cage, ask)
+            .and_then(|(cage, deviation)| sheeted(cage, deviation, steps, options, tidied, 1, ask));
+        match made {
+            Err(SolidError::InvalidInput { .. }) => {}
+            made => return made.map(Some),
+        }
+    }
     let mut best: Option<(ControlCage, Deviation, usize)> = None;
     let mut rounds = 0;
     let target = options.faces.unwrap_or(FEW_SHEETS);
     let first = layout::first_faces(source, options.tolerance);
     let mut take = |laid: ControlCage, steps: usize| {
         rounds += 1;
-        let (cage, deviation) = fit::fit(source, laid, options.tolerance, ask)?;
+        let (cage, deviation) = fit::fit(source, laid, options.tolerance, Aim::SMOOTH, ask)?;
         if best
             .as_ref()
             .is_none_or(|(_, held, _)| deviation.max() < held.max())
@@ -236,11 +245,24 @@ fn large(
     let Some((cage, deviation, steps)) = best else {
         return Ok(None);
     };
-    let sheets = match fit::sheets(&cage, steps, ask) {
-        Err(SolidError::InvalidInput { .. }) => return Ok(None),
-        made => made?,
-    };
-    Ok(Some(MeshCage {
+    match sheeted(cage, deviation, steps, options, tidied, rounds, ask) {
+        Err(SolidError::InvalidInput { .. }) => Ok(None),
+        made => made.map(Some),
+    }
+}
+
+/// `cage` with its sheets, its large quads divided `steps` times.
+fn sheeted(
+    cage: ControlCage,
+    deviation: Deviation,
+    steps: usize,
+    options: &Options,
+    tidied: Tidied,
+    rounds: usize,
+    ask: Ask<'_>,
+) -> Result<MeshCage> {
+    let sheets = fit::sheets(&cage, steps, ask)?;
+    Ok(MeshCage {
         cage,
         deviation,
         within: deviation.max() <= options.tolerance,
@@ -248,7 +270,7 @@ fn large(
         flat: false,
         tidied,
         sheets,
-    }))
+    })
 }
 
 /// The cage of the source's own facets.

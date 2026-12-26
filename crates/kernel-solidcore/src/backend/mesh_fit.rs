@@ -6,7 +6,7 @@ use solidcore_ops::mesh_fit;
 use solidcore_record::Vec3;
 use solidcraft_kernel_api::MeshFit;
 use solidcraft_kernel_api::mesh_fit::{
-    self as api, CageDeviation, CageOptions, MeshCage, MeshFitError, MeshReconstruction, MeshRepair, MeshRepairReport, ReconstructionKind, Tidied,
+    self as api, CageDeviation, CageOptions, CageSheet, MeshCage, MeshFitError, MeshReconstruction, MeshRepair, MeshRepairReport, ReconstructionKind, Tidied,
 };
 
 use super::Solidcore;
@@ -66,9 +66,9 @@ impl MeshFit for Solidcore {
         options: &CageOptions,
         stop: &dyn Fn() -> bool,
     ) -> Result<MeshCage, MeshFitError> {
-        let CageOptions { faces, crease_angle, tolerance, flat } = *options;
+        let CageOptions { faces, crease_angle, tolerance, flat, sheets } = *options;
         let made =
-            mesh_fit::cage_mesh(positions, triangles, &mesh_fit::CageOptions { faces, crease_angle, tolerance, flat }, stop).map_err(failed)?;
+            mesh_fit::cage_mesh(positions, triangles, &mesh_fit::CageOptions { faces, crease_angle, tolerance, flat, sheets }, stop).map_err(failed)?;
         let mesh_fit::CageDeviation { mesh_to_surface, surface_to_mesh, rms } = made.deviation;
         let mesh_fit::Tidied { specks, gaps, rims } = made.tidied;
         Ok(MeshCage {
@@ -81,6 +81,11 @@ impl MeshFit for Solidcore {
             rounds: made.rounds,
             flat: made.flat,
             tidied: Tidied { specks, gaps, rims },
+            sheets: made
+                .sheets
+                .into_iter()
+                .map(|mesh_fit::CageSheet { knots, points, wire }| CageSheet { knots, points, wire })
+                .collect(),
         })
     }
 }

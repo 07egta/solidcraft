@@ -873,13 +873,158 @@ fn a_layout_is_the_same_each_time_and_can_be_stopped() {
     let stop = || {
         asked.set(asked.get() + 1);
         if asked.get() > 10 {
-            Err(solidcore_kernel::SolidError::cancelled("test"))
+            Err(SolidError::cancelled("test"))
         } else {
             Ok(())
         }
     };
     assert!(lay_out(&source, 200, &stop).is_err());
     assert_eq!(asked.get(), 11);
+}
+
+/// The cages [`divided`] makes over `source` of about `target` large quads, `times` of them, with how often
+/// those were divided.
+fn large(source: &SourceMesh, target: usize, times: usize) -> Vec<(ControlCage, usize)> {
+    let mut made = Vec::new();
+    let mut take = |cage, steps| {
+        made.push((cage, steps));
+        Ok(made.len() == times)
+    };
+    divided(source, target, 200, &mut take, &go).unwrap();
+    made
+}
+
+/// The cages over a ball are of the same few large quads, each divided in four a time, and a ball
+/// as it is.
+#[test]
+fn a_smooth_shape_is_a_few_large_quads_divided_evenly() {
+    let (points, facets) = bumpy(1, 4);
+    let source = SourceMesh::new(&points, &facets, CREASE, &go).unwrap();
+    let made = large(&source, 40, 2);
+    let [(first, steps), (second, more)] = made.as_slice() else {
+        panic!("{} cages", made.len());
+    };
+    assert_eq!(*more, steps + 1);
+    assert_eq!(second.faces.len(), 4 * first.faces.len());
+    let whole = first.faces.len() / 4_usize.pow(*steps as u32);
+    assert!((6..=48).contains(&whole), "{whole} large quads");
+    is_closed_ball(first);
+    is_closed_ball(second);
+    let sheets = fit::sheets(second, *more, &go).unwrap();
+    assert_eq!(sheets.len(), whole);
+}
+
+/// The surface of a box of cells of 1, `n` of them each way, a quad a cell, cut in triangles;
+/// each point moved by `place`.
+fn box_of(n: i32, place: impl Fn([f64; 3]) -> [f64; 3]) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+    let mut ids = BTreeMap::new();
+    let (mut points, mut facets) = (Vec::new(), Vec::new());
+    for (axis, side) in (0..3).flat_map(|axis| [(axis, 0), (axis, n)]) {
+        for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))) {
+            let mut quad = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(i, j)| {
+                let mut at = [side; 3];
+                at[(axis + 1) % 3] = i;
+                at[(axis + 2) % 3] = j;
+                *ids.entry(at).or_insert_with(|| {
+                    points.push(place(at.map(f64::from)));
+                    points.len() as u32 - 1
+                })
+            });
+            if side == 0 {
+                quad.reverse();
+            }
+            let [a, b, c, d] = quad;
+            facets.extend([[a, b, c], [a, c, d]]);
+        }
+    }
+    (points, facets)
+}
+
+/// The 24 quads of a box of 2 by 2 cells a side, its 26 points on a ball: they turn by a good 40
+/// degrees, so the ball is meant. It is the box's six sides, each of four quads around its middle.
+#[test]
+fn a_ball_of_few_quads_is_the_six_sides_of_a_box() {
+    let ball = |p: [f64; 3]| {
+        let p = Vec3::new(p[0] - 1.0, p[1] - 1.0, p[2] - 1.0);
+        (p / p.length()).to_array()
+    };
+    let (points, facets) = box_of(2, ball);
+    let source = SourceMesh::new(&points, &facets, CREASE, &go).unwrap();
+    let (cage, steps) = own_faces(&source, &go).unwrap().unwrap();
+    assert_eq!((cage.faces.len(), steps), (24, 1));
+    assert!(cage.edges.is_empty() && cage.vertices.is_empty());
+    is_closed_ball(&cage);
+    let (cage, _) = fit::through(&source, cage, &go).unwrap();
+    let sheets = fit::sheets(&cage, steps, &go).unwrap();
+    assert_eq!(sheets.len(), 6);
+    // the surface goes through the points at the sheets' corners
+    for sheet in &sheets {
+        assert!((sheet.points[0].length() - 1.0).abs() < 0.01);
+    }
+}
+
+/// The same quads as a box turn by a right angle or not at all: that is a box.
+#[test]
+fn a_box_is_not_meant_as_a_ball() {
+    let (points, facets) = box_of(2, |p| p);
+    let source = SourceMesh::new(&points, &facets, CREASE, &go).unwrap();
+    assert!(own_faces(&source, &go).unwrap().is_none());
+}
+
+/// Around a torus of radii 3 and 1 quads can run without an odd point, and do: four at every point.
+/// Asked for 48 they are about as many, and of about one size: sides 0.6 to 1.5 times as long as
+/// those of a square of the mean area.
+#[test]
+fn quads_along_a_torus_are_even() {
+    let (points, facets) = torus(64, 24);
+    let source = SourceMesh::new(&points, &facets, CREASE, &go).unwrap();
+    let (cage, steps) = large(&source, 48, 1).remove(0);
+    assert_eq!(steps, 0);
+    assert!(
+        (36..=64).contains(&cage.faces.len()),
+        "{}",
+        cage.faces.len()
+    );
+    let mut around = vec![0; cage.points.len()];
+    cage.faces.iter().flatten().for_each(|&p| around[p] += 1);
+    assert!(around.iter().all(|&n| n == 4), "{around:?}");
+    // the area of the torus is 4 pi^2 R r
+    let side = (4.0 * 9.8696 * 3.0 / cage.faces.len() as f64).sqrt();
+    for face in &cage.faces {
+        for k in 0..4 {
+            let long = (cage.points[face[k]] - cage.points[face[(k + 1) % 4]]).length() / side;
+            assert!((0.6..1.5).contains(&long), "{long}");
+        }
+    }
+}
+
+/// A mesh of many triangles is first made one of fewer, whose creases are those of the mesh
+/// whatever its larger triangles turn by: the two rims of a cylinder of radius 1 and height 3.
+#[test]
+fn large_quads_over_a_fine_mesh_keep_its_creases() {
+    let (points, facets) = cylinder(80, 70, 3.0);
+    assert!(facets.len() > ENOUGH_FACETS * 3 / 2);
+    let source = SourceMesh::new(&points, &facets, CREASE, &go).unwrap();
+    let coarse = coarser(&source, ENOUGH_FACETS, &go).unwrap().unwrap();
+    assert!(coarse.facets.len() <= ENOUGH_FACETS);
+    let (cage, _) = large(&source, 40, 1).remove(0);
+    is_closed_ball(&cage);
+    assert!(!cage.edges.is_empty());
+    let mut rims = [0.0; 2];
+    for &[a, b] in cage.edges.keys() {
+        let (a, b) = (cage.points[a], cage.points[b]);
+        for p in [a, b] {
+            assert!((p.x.hypot(p.y) - 1.0).abs() < 0.01, "{p:?}");
+            assert!(p.z.abs().min((p.z - 3.0).abs()) < 1e-9, "{p:?}");
+        }
+        rims[usize::from(a.z > 1.5)] += a.dist(b);
+    }
+    // chords of 32 to a circle are 0.2 % short of it
+    let round = std::f64::consts::TAU;
+    assert!(
+        rims.iter().all(|r| (0.95 * round..=round).contains(r)),
+        "{rims:?}"
+    );
 }
 
 #[test]

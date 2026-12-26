@@ -1,10 +1,10 @@
 //! `sketch.spline.rebuild`: a sketch curve made again as a clean control point spline, in the
 //! curve's place or as a copy.
 
-use solidcraft_geom::Vec2Geom;
 use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_geom::MeshGeom;
+use solidcraft_geom::Vec2Geom;
 use solidcraft_sketch::{CurveKind, Sketch};
 
 use crate::Session;

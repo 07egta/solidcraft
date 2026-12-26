@@ -12,7 +12,7 @@ use solidcraft_kernel_api::OpKind;
 use solidcraft_kernel_api::record::Vec3;
 
 pub use solidcraft_kernel_api::mesh_fit::{
-    CageDeviation, CageOptions, FACE_ORDER_VERSION, MAX_CAGE_FACES, MIN_CAGE_FACES, MeshCage, MeshFitError, MeshReconstruction, MeshRepair,
+    CageDeviation, CageOptions, CageSheet, FACE_ORDER_VERSION, MAX_CAGE_FACES, MIN_CAGE_FACES, MeshCage, MeshFitError, MeshReconstruction, MeshRepair,
     MeshRepairReport, ReconstructionKind, Tidied,
 };
 

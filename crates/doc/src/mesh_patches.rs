@@ -1,11 +1,13 @@
 //! Convert Mesh's NURBS method, and Form from Mesh's cage: the kernel turns any triangle mesh into
 //! a control cage whose Catmull-Clark limit surface follows it
-//! ([`solidcraft_kernel::mesh_fit::cage_mesh`]), and the Forms fit turns that cage into sewn
-//! bicubic patches. Watched work (OK computing beside the window) sees its progress as one bar and
+//! ([`solidcraft_kernel::mesh_fit::cage_mesh`]), and the limit surface is sewn as a few large
+//! bicubic B-spline sheets, or, where those make no body, as the patches the Forms fit makes of the
+//! cage. Watched work (OK computing beside the window) sees its progress as one bar and
 //! stops on Cancel at the next step of either.
 
 use solidcraft_feature_forms::{Cage, EdgeCrease, VertexCrease};
-pub use solidcraft_feature_mesh_fit::ops::mesh::{CageOptions, MAX_CAGE_FACES, MIN_CAGE_FACES, MeshCage, Tidied};
+pub use solidcraft_feature_mesh_fit::ops::mesh::{CageOptions, CageSheet, MAX_CAGE_FACES, MIN_CAGE_FACES, MeshCage, Tidied};
+use solidcraft_geom::bspline::NurbsSurface;
 use solidcraft_kernel::api::Vec3;
 use solidcraft_kernel::{Body, KernelError};
 
@@ -213,6 +215,9 @@ pub fn form(cage: &MeshCage) -> Definition {
 /// mesh has parts) where it is closed, else a surface body. Where the smooth patches make no body,
 /// the mesh's own facets are the patches.
 ///
+/// With [`CageOptions::sheets`] the patches are first few large ones, about [`CageOptions::faces`]
+/// of them, each of as many control points as it needs.
+///
 /// # Errors
 /// [`cage`]'s, a tolerance out of [`TOLERANCE`], and patches that sew into no valid body.
 pub(crate) fn convert(positions: &[Vec3], triangles: &[[u32; 3]], options: &CageOptions) -> Result<(Body, MeshPatches)> {
@@ -220,10 +225,79 @@ pub(crate) fn convert(positions: &[Vec3], triangles: &[[u32; 3]], options: &Cage
     if !TOLERANCE.contains(&tolerance) {
         return Err(DocError::Invalid(format!("the NURBS method takes a tolerance of 0.000001 to 1 mm, not {tolerance} mm")));
     }
-    let options = CageOptions { tolerance: tolerance * CAGE_SHARE, ..*options };
+    if options.sheets {
+        let large = cage(positions, triangles, options)?;
+        // (what makes no body of large ones is covered with small ones)
+        if let Some(made) = sewn_large(&large, tolerance)? {
+            return Ok(made);
+        }
+    }
+    let options = CageOptions { tolerance: tolerance * CAGE_SHARE, sheets: false, ..*options };
     match sewn(cage(positions, triangles, &options)?, tolerance) {
         Err(_) if !options.flat && !stopped() => sewn(cage(positions, triangles, &CageOptions { flat: true, ..options })?, tolerance),
         made => made.map_err(unless_stopped),
+    }
+}
+
+/// The large sheets of the cage `made`, sewn; `None` where it has none or they make no valid body.
+///
+/// # Errors
+/// Cancellation.
+fn sewn_large(made: &MeshCage, tolerance: f64) -> Result<Option<(Body, MeshPatches)>> {
+    let steps = Steps::new();
+    let mut sheets = Vec::with_capacity(made.sheets.len());
+    for sheet in &made.sheets {
+        if steps.ask(Stage::Patches) {
+            return Err(unless_stopped(DocError::Invalid("the mesh conversion was stopped".into())));
+        }
+        let Some(sheet) = trimmed(sheet) else { return Ok(None) };
+        sheets.push(sheet);
+    }
+    if sheets.is_empty() {
+        return Ok(None);
+    }
+    steps.begin(Stage::Body);
+    let body = solidcraft_kernel::stitch(&sheets.iter().collect::<Vec<_>>(), SEAM);
+    if stopped() {
+        return Err(unless_stopped(DocError::Invalid("the mesh conversion was stopped".into())));
+    }
+    let Ok(body) = body else { return Ok(None) };
+    let sound = !body.is_mesh() && body.is_surface() != closed(&made.faces) && body.validity().is_empty();
+    let patches = report(made, body.face_count(), 0.0, tolerance);
+    Ok(sound.then_some((body, patches)))
+}
+
+/// How far the edges of neighbouring sheets may be apart (mm): they are the same curves.
+const SEAM: f64 = 1e-7;
+
+/// One sheet as a surface body.
+fn trimmed(CageSheet { knots, points, wire }: &CageSheet) -> Option<Body> {
+    let surface = NurbsSurface::new([3, 3], knots.clone(), points, &vec![1.0; points.len()]).ok()?;
+    solidcraft_kernel::nurbs_region_sheet(&surface, std::slice::from_ref(wire)).ok()
+}
+
+/// Whether every edge of `faces` is between two of them.
+fn closed(faces: &[Vec<usize>]) -> bool {
+    let mut sides = std::collections::BTreeMap::<[usize; 2], usize>::new();
+    for face in faces {
+        for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
+            *sides.entry([a.min(b), a.max(b)]).or_default() += 1;
+        }
+    }
+    sides.values().all(|&n| n == 2)
+}
+
+/// What is said of `patches` faces made of the cage `made`, `patch_fit` from its limit surface.
+fn report(made: &MeshCage, patches: usize, patch_fit: f64, tolerance: f64) -> MeshPatches {
+    MeshPatches {
+        patches,
+        cage_faces: made.faces.len(),
+        mesh_to_surface: made.deviation.mesh_to_surface,
+        surface_to_mesh: made.deviation.surface_to_mesh,
+        patch_fit,
+        tolerance,
+        flat: made.flat,
+        tidied: made.tidied,
     }
 }
 
@@ -241,16 +315,7 @@ fn sewn(made: MeshCage, tolerance: f64) -> Result<(Body, MeshPatches)> {
                 other => other,
             })
         })?;
-    let patches = MeshPatches {
-        patches: body.face_count(),
-        cage_faces: made.faces.len(),
-        mesh_to_surface: made.deviation.mesh_to_surface,
-        surface_to_mesh: made.deviation.surface_to_mesh,
-        patch_fit: report.sampled_deviation_mm,
-        tolerance,
-        flat: made.flat,
-        tidied: made.tidied,
-    };
+    let patches = self::report(&made, body.face_count(), report.sampled_deviation_mm, tolerance);
     Ok((body, patches))
 }
 
@@ -303,7 +368,11 @@ mod tests {
             .map(|[x, y, z]| Vec3::new(x, y, z));
         let triangles =
             [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
-        convert(&positions, &triangles, &CageOptions { faces: Some(12), crease_angle: DEFAULT_CREASE_ANGLE, tolerance: 0.05, flat: false })
+        convert(
+            &positions,
+            &triangles,
+            &CageOptions { faces: Some(12), crease_angle: DEFAULT_CREASE_ANGLE, tolerance: 0.05, flat: false, sheets: true },
+        )
     }
 
     /// Cancel stops the work in each of its stages, and what comes back is a cancelled kernel step,

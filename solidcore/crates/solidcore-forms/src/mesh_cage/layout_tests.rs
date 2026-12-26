@@ -1144,3 +1144,24 @@ fn measure() {
         }
     }
 }
+
+/// A triangle alone is the three quads between its corners, the middles of its sides and its own
+/// middle.
+#[test]
+fn a_few_flat_facets_are_their_own_quads() {
+    let first = |points: &[[f64; 3]], facets: &[[u32; 3]]| {
+        let source = SourceMesh::new(points, facets, 0.5, &go).unwrap();
+        let mut made = None;
+        let mut take = |cage: ControlCage, _| {
+            made = Some(cage);
+            Ok(true)
+        };
+        divided(&source, 48, 48, &mut take, &go).unwrap();
+        made.unwrap()
+    };
+    let one = first(
+        &[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
+        &[[0, 1, 2]],
+    );
+    assert_eq!((one.faces.len(), one.points.len()), (3, 7));
+}

@@ -382,10 +382,12 @@ fn cage_of(quads: &Quads<'_>) -> ControlCage {
 }
 
 /// The quads that are pairs of the source's own triangles, where they pair into good ones:
-/// a model of quads that was cut into triangles comes back as it was.
+/// a model of quads that was cut into triangles comes back as it was. Where triangles are left over
+/// the pairs are cut in four and those in three, if that makes `parts` quads at most.
 fn own_quads<'a>(
     source: &'a SourceMesh,
     curves: &'a Curves,
+    parts: usize,
     ask: Ask<'_>,
 ) -> Result<Option<Quads<'a>>> {
     let net = Net::of(source, curves, 1.0);
@@ -393,7 +395,11 @@ fn own_quads<'a>(
     if pairing.worst(&net) < WORST_OWN {
         return Ok(None);
     }
-    let quads = Quads::of_pairs(&net, &pairing);
+    let quads = Quads::of_pairs(&net, &pairing).or_else(|| {
+        let few = 2 * source.facets.len() <= parts;
+        few.then(|| Quads::of_step(&net, &pairing))
+            .filter(|quads| quads.faces.len() <= parts)
+    });
     Ok(quads.filter(Quads::regular))
 }
 
@@ -435,7 +441,7 @@ pub fn divided(
         .ok_or_else(|| bad("the mesh is not a surface"))?;
     // (a model of few quads is laid out well as it is)
     let own = if source.facets.len() <= 2 * MOST_OWN * target {
-        let quads = own_quads(source, &curves, ask)?;
+        let quads = own_quads(source, &curves, target, ask)?;
         quads.filter(|quads| check::is_right(&cage_of(quads), &shapes))
     } else {
         None
@@ -561,7 +567,7 @@ fn laid<'a>(
     let right =
         |cage: &ControlCage| cage.faces.len() <= MAX_CAGE_FACES && check::is_right(cage, &asked);
     if source.facets.len() <= faces.saturating_mul(2).saturating_add(faces / 5) {
-        if let Some(quads) = own_quads(source, curves, ask)? {
+        if let Some(quads) = own_quads(source, curves, 0, ask)? {
             let cage = cage_of(&quads);
             if right(&cage) {
                 return Ok((cage, quads, true));

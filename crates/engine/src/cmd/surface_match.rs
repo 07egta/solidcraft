@@ -427,7 +427,7 @@ mod tests {
             (ask(json!({})), "holes"),
             (ask(json!({"rows": 0})), "rows"),
             (ask(json!({"rows": 9})), "rows"),
-            (ask(json!({"span": [0.8, 0.2]})), "span"),
+            (ask(json!({"span": [0.5, 0.5]})), "span"),
             (ask(json!({"span": "half"})), "span"),
             (ask(json!({"side": 3})), "side"),
             (ask(json!({"method": "rebuild", "both": true})), "move_points"),

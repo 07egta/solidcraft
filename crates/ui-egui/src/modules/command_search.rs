@@ -61,6 +61,11 @@ fn keywords(id: &str) -> &'static str {
         "sketch.constraint.tangent" => "g1 tangency continuity smooth",
         "sketch.constraint.curvature" => "g2 curvature continuity smooth",
         "sketch.blend_curve" => "g1 g2 g3 g4 continuity tangent curvature bridge",
+        "sketch.spline.align" => "match g0 g1 g2 g3 continuity tangent curvature",
+        "sketch.spline.rebuild" => "refit simplify fair spline nurbs degree control points",
+        "surface.match" => "align g0 g1 g2 g3 continuity tangent curvature",
+        "surface.rebuild" => "refit simplify nurbs degree spans control points",
+        "mesh.convert" => "nurbs surface patches quad remesh reverse engineering",
         "solid.fillet" => "g1 g2 continuity curvature blend round",
         _ => "",
     }

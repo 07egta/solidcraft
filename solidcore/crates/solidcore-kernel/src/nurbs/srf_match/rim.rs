@@ -49,8 +49,8 @@
 //! it), and those of the refinement and the interpolation. Bounded: 3 degree elevations a
 //! direction, 8 halvings across, 64 knots along in at most 8 rounds; no recursion.
 
-use super::{at2, clamped, from_left, halve_across, invalid, raise_across, side_at, to_left};
 use super::{carry_into, interp, row, row_of, set_moved, spread, zip_with};
+use super::{clamped, from_left, halve_across, invalid, raise_across, side_at, to_left};
 use super::{MatchOrder, MatchRows, MAX_INSERTED, MAX_ROWS};
 use crate::error::Result;
 use crate::eval::normal_section::normal_section;
@@ -203,7 +203,7 @@ impl<'a> BoundaryRim<'a> {
     pub fn beside(
         surface: &'a Surface,
         side: Boundary,
-        own: &Surface,
+        own: &'a Surface,
         own_side: Boundary,
     ) -> Result<Self> {
         let one = Self::new(surface, side, None)?;

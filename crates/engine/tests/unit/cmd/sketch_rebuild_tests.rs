@@ -1,6 +1,7 @@
 //! `sketch.spline.rebuild`: a sketch curve made again as a clean control point spline, in the
 //! curve's place or as a copy.
 
+use solidcraft_geom::Vec2Geom;
 use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_geom::MeshGeom;
@@ -136,8 +137,9 @@ fn a_spline_of_many_points_comes_down_to_the_count_asked_for() {
     assert!((0.005..0.03).contains(&bound), "{r}");
     let sk = sketch(&s);
     assert_eq!((sk.curves.len(), sk.points.len()), (1, 7), "the origin and six points: {:?}", sk.points);
+    let old = before.polyline(0);
     for p in sk.polyline(0) {
-        let off = before.polyline(0).windows(2).map(|w| {
+        let off = old.windows(2).map(|w| {
             let (d, v) = (w[1] - w[0], p - w[0]);
             let t = (v.dot(d) / d.dot(d)).clamp(0.0, 1.0);
             p.dist(w[0] + d * t)
@@ -152,11 +154,7 @@ fn a_spline_of_many_points_comes_down_to_the_count_asked_for() {
 fn a_copy_leaves_the_curve_and_takes_one_a_pattern_holds() {
     let mut s = new_sketch();
     let arc = curve(&run(&mut s, "sketch.arc.center_point", json!({"center": [20, 0], "start": [25, 0], "end": [20, 5]})));
-    run(
-        &mut s,
-        "sketch.pattern.rectangular",
-        json!({"entities": [arc], "dir": [1, 0], "count": 2, "spacing": 30}),
-    );
+    run(&mut s, "sketch.pattern.rectangular", json!({"entities": [arc], "dir": [1, 0], "count": 2, "spacing": 30}));
     let before = sketch(&s);
     let why = refused(&mut s, json!({"curve": arc}));
     assert!(why.contains("pattern") && why.contains("copy"), "{why}");

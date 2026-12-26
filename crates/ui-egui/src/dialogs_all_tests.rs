@@ -2307,7 +2307,7 @@ form_case!(
         "Continuity"
     ]
 );
-form_case!(surface_match, "surface.match", ["Continuity"]);
+form_case!(surface_match, "surface.match", ["ui.match_method", "Continuity"]);
 form_case!(surface_fillet, "surface.fillet", ["Radius", "ui.trim"]);
 form_case!(surface_chamfer, "surface.chamfer", ["Chamfer Type", "Distance", "ui.trim"]);
 form_case!(thicken, "surface.thicken", ["Thickness", "Direction", "Operation"]);

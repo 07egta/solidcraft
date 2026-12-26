@@ -76,6 +76,19 @@ first and last point are apart, and a line then closes the profile.
 - **For translators:** the aerodynamic shape, not a sketch profile and not a loft section; UK
   English says aerofoil.
 
+### align (curves and faces)
+
+To move the end of a curve, or the side of a face, onto another curve or edge so the two meet at a
+chosen continuity: position, tangent, curvature or change of curvature (G0 to G3).
+
+The control points near the seam move and the target stays. It's done once; it isn't a constraint.
+
+- **In SolidCraft:** Align Curve (`sketch.spline.align`); Match Surface with the Move control points
+  method (`surface.match` with `method: "move_points"`).
+- **Don't use:** snap, blend (which adds a new curve or face between two).
+- **Elsewhere:** match, align with continuity.
+- **For translators:** not the Align command that moves a whole body or component (`solid.align`).
+
 ### appearance
 
 How a body, face or component looks on screen and in renders.
@@ -1090,6 +1103,16 @@ design's parameters.
 - **Don't use:** amount, count (for a quantity).
 - **Elsewhere:** quantity, BOM quantity, base quantity.
 - **For translators:** not a count of placements (`count`).
+
+### rebuild
+
+To make a curve or a face again as a clean spline of a chosen degree, with evenly spaced control
+points or with few enough of them to stay within a tolerance of its shape.
+
+- **In SolidCraft:** Rebuild Curve (`sketch.spline.rebuild`) and Rebuild Surface (`surface.rebuild`).
+- **Don't use:** refit, simplify (for these commands).
+- **Elsewhere:** rebuild, refit.
+- **For translators:** not the recalculation of the timeline after an edit.
 
 ### reference edge
 

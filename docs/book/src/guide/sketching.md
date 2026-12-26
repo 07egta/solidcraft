@@ -510,6 +510,34 @@ section or a generated shape — which is past the 500 points a fit point spline
 even 500 spline points cannot reach the tolerance it refuses, naming the deviation reached:
 the points may be too rough for a smooth spline, or the tolerance too tight.
 
+**Rebuild Curve** (Sketch › Modify) makes a curve again as a clean control point spline. Use it
+when an imported or much edited curve has more control points than its shape needs. Select a line,
+arc, circle, ellipse, conic or spline, start the command and choose **Rebuild by**:
+
+- **Tolerance** finds as few control points as keep the new curve that close to the old one
+  (default 0.01 mm).
+- **Control points** uses the number you type, evenly spread.
+
+The preview shows the new curve, and the window says how many control points it has and the
+farthest it can be from the old one. The end points always stay. **Keep end directions** also keeps
+the curve tangent to its neighbours, and **Keep the original** adds the new curve beside the old
+one. Without it the new curve takes the old one's place; constraints on control points that are no
+longer there are removed, and the reply of `sketch.spline.rebuild` lists them.
+
+**Align Curve** (Sketch › Modify) moves one end of a curve onto another curve so the two meet
+smoothly. Select the curve to move, then the target, and choose how they meet: G0 (position), G1
+(tangent), G2 (curvature, the default) or G3 (change of curvature).
+
+1. **Moving end**: which end moves. **Nearest end** takes the one closer to the target.
+2. **Meets at**: an end of the target, or the point of it nearest the moving end.
+3. **Direction**: **Carry the target on** continues past the target's end. **Along the target** and
+   **Against the target** suit a place partway along it.
+
+Only the control points near the moving end move, and the target doesn't change. The window shows
+the gap, the angle and the difference in curvature before and after. Two curves that meet at an end
+share its point, so they stay joined when you drag it; the tangent or curvature match is made once
+and is not a constraint. In a script, use `sketch.spline.align`.
+
 **Equation Curve** draws a curve from formulas instead of clicks: x(t) and y(t) over a range of
 t, or y = f(x) over a range of x, using the design's parameters. [Equation curves](equation-curves.md)
 walks through it step by step, with pictures and examples (a line, a parabola, a wave, a circle,

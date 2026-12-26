@@ -4,6 +4,7 @@
 //! builds. An operation refuses with the words "this build has no geometry kernel"; a read that
 //! cannot refuse answers a value no caller takes for an answer ([`super::unanswered`]).
 
+use solidcraft_kernel_api::align::{SidePick, SurfaceAlign, SurfaceAligned};
 use solidcraft_kernel_api::body_values::Penetration;
 use solidcraft_kernel_api::history::History;
 use solidcraft_kernel_api::op_values::{Boundary, Frame, LoftEndFrame, LoftPoint, LoftShape, LoftShown, RadiusSpline, SpaceLoftSection, Taper};
@@ -906,6 +907,21 @@ pub fn profile_curve_point(_pieces: &[Seg2], _fraction: f64) -> Result<Vec2> {
 /// Always, in the stub build.
 pub fn match_surface(_body: &Body, _faces: &[Vec3], _target: &Body, _target_pick: &[Vec3], _order: Continuity) -> Result<Body> {
     refused("match surface")
+}
+
+/// The side of a face of `body` that `side` picks moved onto the edges of `target` (or, without
+/// one, of `body` itself) picked by `edges`, by the face's own control points.
+///
+/// # Errors
+/// Always, in the stub build.
+pub fn align_surface(
+    _body: &Body,
+    _side: &SidePick,
+    _target: Option<&Body>,
+    _edges: &[Vec3],
+    _how: &SurfaceAlign,
+) -> Result<(Body, Option<Body>, Vec<SurfaceAligned>)> {
+    refused("align surface")
 }
 
 /// Create a reduced copy using SolidCore's checked connectivity, without import-time welding.

@@ -116,7 +116,9 @@ fn g3_against_a_parabola_takes_its_rate_of_curvature() {
     assert!(worst(&made.after, 3) < 1e-10, "{:?}", made.after);
     let c = &made.curve;
     let kappa = c.eval_curvature(0.0, Side::Left, false).unwrap().kappa;
-    let rate = c.curvature_deriv(0.0, Side::Left).unwrap();
+    // the evaluator's derivative is by the parameter
+    let speed = c.derivs(0.0, Side::Left, 1).unwrap()[1].length();
+    let rate = c.curvature_deriv(0.0, Side::Left).unwrap() / speed;
     assert!((kappa - 0.125_f64.sqrt()).abs() < 1e-12, "{kappa}");
     assert!((rate + 0.375).abs() < 1e-11, "{rate}");
     // leaving the parabola's start the other way, against its parameter: at x = 0 the curvature
@@ -223,8 +225,10 @@ fn an_end_that_holds_the_order_does_not_move() {
 }
 
 /// Only the points allowed to move do: of a cubic's 12 control points 4 may move, the other 8
-/// keep their bits, and its knots are its own. Moving more points spreads the same change
-/// further: its largest second derivative is smaller.
+/// keep their bits, and its knots are its own. Moving more points spreads the change further: at
+/// G2 the integral of its third derivative squared is the least there is, and the changes of 4
+/// points are among those of 10. A cubic's third derivative is constant between knots, so the
+/// integral is the sum of its squares at the middles of the nine spans, over 9.
 #[test]
 fn the_change_stays_within_its_reach() {
     let points: Vec<Vec3> = (0..12)
@@ -250,16 +254,22 @@ fn the_change_stays_within_its_reach() {
         for (i, (p, q)) in made.curve.cpts().iter().zip(c.cpts()).enumerate() {
             assert_eq!(i >= reach, p == q, "{reach}, {i}");
         }
-        let mut most: f64 = 0.0;
         for i in 0..=90 {
             let u = f64::from(i) / 90.0;
             let side = if i == 90 { Side::Right } else { Side::Left };
-            let a = made.curve.derivs(u, side, 2).unwrap();
-            let b = c.derivs(u, side, 2).unwrap();
-            most = most.max((a[2] - b[2]).length());
+            let a = made.curve.derivs(u, side, 0).unwrap();
+            let b = c.derivs(u, side, 0).unwrap();
             assert!((a[0] - b[0]).length() <= made.moved * (1.0 + 1e-12));
         }
-        bend.push(most);
+        let energy: f64 = (0..9)
+            .map(|i| {
+                let u = (f64::from(i) + 0.5) / 9.0;
+                let a = made.curve.derivs(u, Side::Left, 3).unwrap();
+                let b = c.derivs(u, Side::Left, 3).unwrap();
+                (a[3] - b[3]).length().powi(2) / 9.0
+            })
+            .sum();
+        bend.push(energy);
     }
     assert!(bend[1] < bend[0], "{bend:?}");
 }

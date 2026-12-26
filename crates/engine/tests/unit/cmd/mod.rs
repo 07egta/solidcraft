@@ -229,6 +229,11 @@ pub(crate) mod sketch {
     mod symmetry_point_tests;
 }
 #[path = "."]
+pub(crate) mod sketch_align {
+    #[path = "sketch_align_tests.rs"]
+    mod tests;
+}
+#[path = "."]
 pub(crate) mod sketch_clipboard {
     #[allow(unused_imports)]
     pub use solidcraft_engine::cmd::sketch_clipboard::*;

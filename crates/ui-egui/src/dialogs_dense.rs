@@ -1068,7 +1068,15 @@ pub(super) fn describe(app: &mut SolveApp, d: &mut Dialog, host: &mut impl ToolB
         Kind::SketchModify(k) => {
             let two_parallel_lines = crate::sketch_modify_ui::picks_two_parallel_lines(app, &d.inputs);
             let allow_spatial = !app.session.sheet_sketching();
-            enter |= crate::sketch_modify_ui::rows(host, k, &app.session.doc, two_parallel_lines, allow_spatial, &mut d.extra);
+            enter |= crate::sketch_modify_ui::rows(
+                host,
+                k,
+                &app.session.doc,
+                two_parallel_lines,
+                allow_spatial,
+                &mut d.extra,
+                app.preview.report.as_ref(),
+            );
             if matches!(k, crate::sketch_modify_ui::Mod::Move { .. }) && crate::sketch_move_ui::enabled(&d.extra) && d.active > 1 {
                 d.active = 0;
                 d.awaiting_pick = false;

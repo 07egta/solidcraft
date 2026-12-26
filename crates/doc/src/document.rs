@@ -4270,6 +4270,8 @@ pub enum FeatureKind {
     /// boundary nearest the chain of `edges` on `target` takes that chain's place and repeats the
     /// target's own shape along the seam up to `order`, while the boundary opposite it, and the
     /// body's name, stay where they were. `faces` picks the face to rebuild (its first, when none).
+    /// With `align` the face is not built again: its own control points beside the seam move,
+    /// and `target` may be `body` itself, for a side aligned to the face beside it.
     SurfaceMatch {
         body: BodyName,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4278,6 +4280,8 @@ pub enum FeatureKind {
         edges: Vec<Position>,
         #[serde(default = "match_order")]
         order: Continuity,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align: Option<MatchAlign>,
     },
     /// The B-spline faces at `faces` of `body` faired (`surface.fair`): each face's interior
     /// control vertices move to flatten the thin-plate (curvature-variation) energy of the face,
@@ -5046,6 +5050,43 @@ pub struct NetworkCurve {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[walk(unitless = "Tangent strength")]
     pub strength: Option<Expr>,
+}
+
+/// How a match moves a face's own control points onto the target ([`FeatureKind::SurfaceMatch`]
+/// `align`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]
+pub struct MatchAlign {
+    /// A point on the edge of the face that moves; none: the edge that runs nearest the target's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Position>,
+    /// How many rows of control points from that edge may move, 1 to 8 and at least one more than
+    /// the order's number; none: just those, so the face keeps its shape past them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u32>,
+    #[serde(default, skip_serializing_if = "MatchSpan::is_whole")]
+    pub span: MatchSpan,
+    /// The target's face moves as well, and the two meet half way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub both: bool,
+}
+
+/// How much of the target's edges the moved edge runs along.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchSpan {
+    /// All of them, end to end.
+    #[default]
+    Whole,
+    /// The part beside the moved edge, between the places nearest its two ends.
+    Beside,
+    /// Between two shares (0 to 1) of their length, at the moved edge's start and at its end.
+    Part([f64; 2]),
+}
+
+impl MatchSpan {
+    fn is_whole(&self) -> bool {
+        *self == MatchSpan::Whole
+    }
 }
 
 /// How a patch on a loop of edges meets the faces beside the loop: every edge with `all`, but the

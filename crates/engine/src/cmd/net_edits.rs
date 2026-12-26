@@ -22,8 +22,8 @@ use crate::kernel::nets::NetShape;
 use crate::params::{bad, expr, expr_problem};
 use crate::schema::control_net::{Uv, body_name};
 use crate::schema::net_edits::{
-    BODY, CONTINUITY, DEGREE, FACES, MAX_DEGREE, RebuildContinuity, RebuildFace, RebuildParams, RebuildResult, RebuiltEdge, RebuiltFace,
-    RebuiltNet, SPANS, TOLERANCE, net_continuity, net_counts, rebuild_faces, rebuild_spans, tolerance_in_range,
+    BODY, CONTINUITY, DEGREE, FACES, MAX_DEGREE, RebuildContinuity, RebuildFace, RebuildParams, RebuildResult, RebuiltEdge, RebuiltFace, RebuiltNet,
+    SPANS, TOLERANCE, net_continuity, net_counts, rebuild_faces, rebuild_spans, tolerance_in_range,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};

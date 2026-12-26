@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::math::det;
+use crate::nurbs::srf_tool::p1::insert_knots;
 
 /// A surface of degrees `(p, q)` on clamped Bezier knots through the rows of points `rows` (each
 /// along v).

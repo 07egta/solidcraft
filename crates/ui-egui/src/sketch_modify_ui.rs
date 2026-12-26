@@ -39,6 +39,7 @@ use crate::SolveApp;
 use crate::dialogs::tool_body::{ToolBody, render};
 use crate::dialogs::{CHAMFER_TYPES, Dialog, Kind};
 use crate::selection::{AXES, CURVES, PROFILES, SKETCH_POINTS, SelInput};
+use crate::sketch_curve_ui::{self, AlignCurve, RebuildCurve};
 use crate::tool_form::{Control, Field};
 use crate::tool_modifiers::{Audit, Scope, ToolModifiers};
 use crate::viewport::{Hit, Proj};
@@ -65,6 +66,8 @@ pub const MODIFIERS: &[ToolModifiers] = &[
     ToolModifiers { tool: "sketch.equation_curve", scopes: SELECT_ONLY, bindings: &[], audit: Audit::VerifiedNoOp },
     // Divide Curve: curves and a count; no viewport modifier chords.
     ToolModifiers { tool: "sketch.point.divide", scopes: SELECT_ONLY, bindings: &[], audit: Audit::VerifiedNoOp },
+    ToolModifiers { tool: sketch_curve_ui::REBUILD, scopes: SELECT_ONLY, bindings: &[], audit: Audit::VerifiedNoOp },
+    ToolModifiers { tool: sketch_curve_ui::ALIGN, scopes: SELECT_ONLY, bindings: &[], audit: Audit::VerifiedNoOp },
 ];
 
 /// The equation curve's two forms: x(t) and y(t), or y = f(x).
@@ -188,6 +191,10 @@ pub enum Mod {
     /// `sketch.point.divide` (#8969): the curves picked are each divided into `count` pieces of equal
     /// length by points held at their shares of it.
     Divide { count: String },
+    /// `sketch.spline.rebuild`: the picked curve made again as a clean spline.
+    Rebuild(RebuildCurve),
+    /// `sketch.spline.align`: an end of the picked curve moved to meet the target curve.
+    Align(AlignCurve),
     /// `sketch.group.make`, or `sketch.group.properties` on the group the window's `group` extra names
     /// (`editing`): the group's name and whether its scale is free. The Curves input holds its
     /// members; Make Group also takes an optional Origin point.
@@ -205,6 +212,8 @@ impl Mod {
                 | Self::Offset { .. }
                 | Self::Corner { .. }
                 | Self::Divide { .. }
+                | Self::Rebuild(_)
+                | Self::Align(_)
         )
     }
 
@@ -241,6 +250,8 @@ impl Mod {
             Mod::Corner { .. } => "CHAMFER",
             Mod::Equation { .. } => "EQUATION CURVE",
             Mod::Divide { .. } => "DIVIDE CURVE",
+            Mod::Rebuild(_) => "ui.rebuild_curve.title",
+            Mod::Align(_) => "ui.align_curve.title",
             Mod::Group { editing: false, .. } => "MAKE GROUP",
             Mod::Group { .. } => "GROUP PROPERTIES",
         }
@@ -269,7 +280,7 @@ impl Mod {
             Mod::PatternCirc { angle, .. } => Some(("Angle", ValueKind::Angle, angle)),
             Mod::Corner { chamfer: false, size, .. } => Some(("Radius", ValueKind::Length, size)),
             Mod::Corner { size, .. } => Some(("Distance", ValueKind::Length, size)),
-            Mod::Equation { .. } | Mod::Divide { .. } | Mod::Group { .. } => None,
+            Mod::Equation { .. } | Mod::Divide { .. } | Mod::Rebuild(_) | Mod::Align(_) | Mod::Group { .. } => None,
         }
     }
 }
@@ -310,6 +321,8 @@ fn inputs(k: &Mod) -> Vec<SelInput> {
         Mod::Corner { .. } => vec![SelInput::new("Corners", SKETCH_POINTS | CURVES, true)],
         Mod::Equation { .. } => Vec::new(),
         Mod::Divide { .. } | Mod::Group { editing: true, .. } => vec![SelInput::new("Curves", CURVES, true)],
+        Mod::Rebuild(_) => sketch_curve_ui::rebuild_inputs(),
+        Mod::Align(_) => sketch_curve_ui::align_inputs(),
         // The origin is optional: without it the group's origin goes at its curves' box centre.
         Mod::Group { .. } => vec![SelInput::new("Curves", CURVES, true), SelInput::new("ui.group_origin", SKETCH_POINTS, false)],
     }
@@ -393,6 +406,8 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
             three_d: sketch_is_3d(app),
         },
         "sketch.point.divide" => Mod::Divide { count: "4".into() },
+        sketch_curve_ui::REBUILD => Mod::Rebuild(RebuildCurve::default()),
+        sketch_curve_ui::ALIGN => Mod::Align(AlignCurve::default()),
         "sketch.group.make" => Mod::Group { name: String::new(), free: false, show: false, editing: false },
         _ => return None,
     };
@@ -833,6 +848,8 @@ pub(crate) fn command(k: &Mod) -> &'static str {
         Mod::Corner { .. } => "sketch.chamfer.equal_distance",
         Mod::Equation { .. } => "sketch.equation_curve",
         Mod::Divide { .. } => "sketch.point.divide",
+        Mod::Rebuild(_) => sketch_curve_ui::REBUILD,
+        Mod::Align(_) => sketch_curve_ui::ALIGN,
         Mod::Group { editing: false, .. } => "sketch.group.make",
         Mod::Group { .. } => "sketch.group.properties",
     }
@@ -840,7 +857,10 @@ pub(crate) fn command(k: &Mod) -> &'static str {
 
 /// Repeatable operations offer Apply for another selection, with the same typed values.
 pub(crate) fn repeatable(k: &Mod) -> bool {
-    matches!(k, Mod::Offset { .. } | Mod::Mirror | Mod::PatternRect { .. } | Mod::PatternCirc { .. } | Mod::Divide { .. })
+    matches!(
+        k,
+        Mod::Offset { .. } | Mod::Mirror | Mod::PatternRect { .. } | Mod::PatternCirc { .. } | Mod::Divide { .. } | Mod::Rebuild(_) | Mod::Align(_)
+    )
 }
 
 fn quantity<'a>(id: &'a str, label: &'a str, value: &'a mut String, min: i64, max: i64, evaluate: &'a dyn Fn(&str) -> Option<f64>) -> Field<'a> {
@@ -957,6 +977,7 @@ pub fn rows(
     two_parallel_lines: bool,
     allow_spatial: bool,
     extra: &mut Map<String, Value>,
+    report: Option<&Value>,
 ) -> bool {
     let evaluate = |text: &str| doc.eval(text.trim(), ValueKind::Unitless).ok();
     match k {
@@ -1115,6 +1136,8 @@ pub fn rows(
         Mod::Divide { count } => {
             render(host, [quantity("segments", "Segments", count, 2, DIVIDE_MAX, &evaluate), Field::hint("divide", tr!("sketch.divide_hint"))])
         }
+        Mod::Rebuild(o) => sketch_curve_ui::rebuild_rows(host, o, doc, report),
+        Mod::Align(o) => sketch_curve_ui::align_rows(host, o, doc, report),
         Mod::Group { name, free, show, .. } => {
             let mut scale = usize::from(*free);
             let options = [tr!("ui.group_scale_fixed"), tr!("ui.group_scale_free")];
@@ -1886,6 +1909,11 @@ pub fn commands(app: &SolveApp, k: &Mod, inputs: &[SelInput], extra: &Map<String
                 return Err(format!("Segments must be a whole number from 2 to {DIVIDE_MAX}"));
             }
             ("sketch.point.divide", json!({"curves": curves, "segments": v.round()}))
+        }
+        Mod::Rebuild(o) => sketch_curve_ui::rebuild_command(o, &app.session.doc, curve_ids(&app.session, inputs, 0).first())?,
+        Mod::Align(o) => {
+            let picked = [0, 1].map(|i| curve_ids(&app.session, inputs, i));
+            sketch_curve_ui::align_command(o, picked[0].first(), picked[1].first())?
         }
         Mod::PatternCirc { count, angle, alignment, reversed } => {
             let entities = entity_ids(app, inputs, 0);

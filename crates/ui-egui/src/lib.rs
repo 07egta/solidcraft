@@ -465,6 +465,7 @@ mod sketch_attachment_ui_tests;
 mod sketch_cloud_snap_ui_tests;
 mod sketch_construction;
 mod sketch_cursor_readout;
+pub mod sketch_curve_ui;
 pub mod sketch_dims;
 pub(crate) mod sketch_display;
 #[cfg(test)]

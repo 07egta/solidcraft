@@ -399,7 +399,10 @@ pub(super) fn fixtures() -> Vec<(&'static str, Value)> {
             "surface_network",
             json!({"type": "surface_network", "u": [{"sketch": 1, "curves": ["l1"]}, {"body": "B", "edges": [o], "continuity": "g1"}], "v": [{"sketch": 2, "curves": ["l1"]}, {"point": o}], "operation": "join"}),
         ),
-        ("surface_match", json!({"type": "surface_match", "body": "B", "faces": [o], "target": "C", "edges": [o]})),
+        (
+            "surface_match",
+            json!({"type": "surface_match", "body": "B", "faces": [o], "target": "C", "edges": [o], "align": {"side": o, "rows": 4, "span": "beside", "both": true}}),
+        ),
         ("surface_fair", json!({"type": "surface_fair", "body": "B", "faces": [o], "tolerance": "sfair.tolerance"})),
         (
             "surface_rebuild",

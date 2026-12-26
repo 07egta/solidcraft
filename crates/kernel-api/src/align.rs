@@ -12,16 +12,31 @@ use crate::nets::NetShape;
 /// How far two curves or two surfaces part where they meet, each number the largest found: zero
 /// throughout for a seam that is G3. The curvatures are infinite where a surface leaves square to
 /// the other's tangent plane, so none can be read across the seam.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SeamJump {
     /// The distance between them, in mm.
     pub gap_mm: f64,
     /// The angle between their directions (curves) or their tangent planes (surfaces), in degrees.
     pub angle_deg: f64,
     /// The difference of their curvatures, 1/mm.
+    #[serde(with = "or_infinite")]
     pub curvature: f64,
     /// The difference of how their curvatures change along the arc length, 1/mm².
+    #[serde(with = "or_infinite")]
     pub curvature_change: f64,
+}
+
+/// A number that can be infinite, stored as null then: JSON has no infinity.
+mod or_infinite {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(x: &f64, s: S) -> Result<S::Ok, S::Error> {
+        Some(*x).filter(|x| x.is_finite()).serialize(s)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        Ok(Option::deserialize(d)?.unwrap_or(f64::INFINITY))
+    }
 }
 
 /// An end of a curve.
@@ -92,10 +107,10 @@ pub enum AlignSpan {
 }
 
 /// Which side of a face is moved.
-#[derive(Clone, Copy, Debug)]
-pub struct SidePick<'a> {
-    /// Points on the face, all on one.
-    pub faces: &'a [Vec3],
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidePick {
+    /// The face's index in its body.
+    pub face: usize,
     /// A point on or near the edge along the side; `None` for the side nearest the target's
     /// edges.
     pub edge: Option<Vec3>,
@@ -116,8 +131,10 @@ pub struct SurfaceAlign {
 }
 
 /// What an alignment did to one face.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SurfaceAligned {
+    /// The face's index in its body, the same before and after.
+    pub face: usize,
     pub before: SeamJump,
     pub after: SeamJump,
     /// Whether the seam now holds the order asked for, by the kernel's measure along it.

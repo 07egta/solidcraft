@@ -1,7 +1,9 @@
-//! Any curve of a sketch as one exact curve of the kernel, and a curve made again as a clean
-//! control point spline in its place (`sketch.spline.rebuild`).
+//! Any curve of a sketch as one exact curve of the kernel, and a curve made again as a control
+//! point spline in its place: a clean one (`sketch.spline.rebuild`), or the same one with an end
+//! moved (`sketch.spline.align`).
 
 use cad_values::{Seg2, Vec2};
+use solidcraft_geom::prelude::*;
 use solidcraft_kernel::api::record::brep::{Curve as Record, Frame};
 use solidcraft_kernel::curves::Closing;
 
@@ -25,8 +27,19 @@ impl RebuiltSpline {
     /// The kernel's rebuilt spline as a sketch holds one. A smooth closed one on even knots is
     /// the sketch's closed control point spline; on others (or of a degree below the sketch's
     /// least for closed splines) it is the same curve cut open at its seam, which ends where it
-    /// starts. `None` for a curve that is no plain spline or has more points than a sketch's may.
+    /// starts. `None` for a curve that is no spline, a closed one with weights, or one of more
+    /// points than a sketch's may have.
     pub fn from_record(curve: &Record, closing: Closing) -> Option<RebuiltSpline> {
+        if let Record::RationalSpline { knots, homogeneous } = curve
+            && closing != Closing::Smooth
+        {
+            let weights: Vec<f64> = homogeneous.iter().map(|h| h[3]).collect();
+            let points = homogeneous.iter().map(|[x, y, _, w]| (*w > 0.0).then(|| Vec2::new(x / w, y / w))).collect::<Option<Vec<_>>>()?;
+            let degree = knots.len().checked_sub(points.len().checked_add(1)?)?;
+            let degree = u8::try_from(degree).ok().filter(|d| (1..=cad_values::MAX_BEZIER_DEGREE as u8).contains(d))?;
+            let nurbs = Some(Nurbs { knots: knots.clone(), weights });
+            return (points.len() <= MAX_SPLINE_POINTS).then_some(RebuiltSpline { points, degree, nurbs, periodic: false });
+        }
         let Record::Spline { knots, points } = curve else { return None };
         let degree = knots.len().checked_sub(points.len().checked_add(1)?)?;
         let flat: Vec<Vec2> = points.iter().map(|p| Vec2::new(p[0], p[1])).collect();
@@ -180,33 +193,119 @@ impl Sketch {
     /// Returns the new curve's index and the ids of the constraints that went.
     pub fn place_rebuilt(&mut self, ci: usize, spline: RebuiltSpline, copy: bool) -> Result<(usize, Vec<String>)> {
         let curve = self.curves.get(ci).ok_or_else(|| SketchError::Unknown(format!("curve {ci}")))?;
-        let (id, construction, turned) = (curve.id.clone(), curve.construction, curve.reversed);
+        let (construction, turned) = (curve.construction, curve.reversed);
         if !copy && let Some(why) = self.rebuild_refusal(ci) {
             return Err(SketchError::Invalid(why));
         }
         // An arc drawn clockwise is stored the other way; a spline runs as it is drawn.
         let ends = curve.kind.ends().map(|(a, b)| if turned { (b, a) } else { (a, b) });
-        let old: Vec<usize> = curve.kind.point_ids();
         let spline = if turned { spline.reversed() } else { spline };
-        let RebuiltSpline { points, degree, nurbs, periodic } = spline;
-        let last = points.len().saturating_sub(1);
-        let shut = !periodic && points.first() == points.last();
-        let mut pts: Vec<usize> = Vec::with_capacity(points.len());
-        for (i, at) in points.iter().enumerate() {
-            let kept = ends.filter(|_| !copy && !periodic).and_then(|(a, b)| if i == 0 { Some(a) } else { (i == last).then_some(b) });
-            let shared = pts.first().copied().filter(|_| i == last && shut);
-            pts.push(match kept.or(shared) {
-                Some(p) => p,
-                None => self.add_point(*at, None)?,
-            });
+        let last = spline.points.len().saturating_sub(1);
+        let mut kept = vec![None; spline.points.len()];
+        if let (false, false, Some((a, b))) = (copy, spline.periodic, ends) {
+            // Of a closed curve's one end point, both are the same.
+            for (at, p) in [(last, b), (0, a)] {
+                if let Some(k) = kept.get_mut(at) {
+                    *k = Some(p);
+                }
+            }
         }
-        let made = self.add_curve(CurveKind::Spline { pts, control: true, degree, periodic, nurbs, handles: Vec::new() }, None)?;
+        let made = self.add_spline_through(spline, &kept)?;
         if copy {
             if let Some(c) = self.curves.get_mut(made) {
                 c.construction = construction;
             }
             return Ok((made, Vec::new()));
         }
+        self.take_place(ci, made)
+    }
+
+    /// The side of curve `ci`, as it is stored, that is its `end` (its start, without) as drawn:
+    /// an arc drawn clockwise is stored the other way.
+    pub fn stored_side(&self, ci: usize, end: bool) -> bool {
+        end != self.curves.get(ci).is_some_and(|c| c.reversed)
+    }
+
+    /// Put `spline`, curve `ci` with one end moved (its end with `at_end`, else its start; the
+    /// spline and the end as the curve is stored), in the curve's place. The moved end joins the
+    /// point `onto`, or gets a point of its own where none is given; the old one stays where
+    /// another curve uses it. A control point that has not moved keeps its point, with what is
+    /// constrained there. The Tangent and Curvature constraints that held the end to a curve it no
+    /// longer meets go.
+    ///
+    /// Returns the curve's index and the ids of the constraints that went.
+    pub fn place_aligned(&mut self, ci: usize, spline: RebuiltSpline, at_end: bool, onto: Option<usize>) -> Result<(usize, Vec<String>)> {
+        /// How far (mm) a control point the move left alone may be from its point, by rounding.
+        const STILL: f64 = 1e-9;
+        let curve = self.curves.get(ci).ok_or_else(|| SketchError::Unknown(format!("curve {ci}")))?;
+        if let Some(why) = self.rebuild_refusal(ci) {
+            return Err(SketchError::Invalid(why));
+        }
+        let (a, b) = curve.kind.ends().ok_or_else(|| SketchError::Invalid("a closed curve has no end to move".into()))?;
+        let mut kept: Vec<Option<usize>> = match &curve.kind {
+            CurveKind::Spline { pts, control: true, .. } if pts.len() == spline.points.len() => {
+                let still = |(p, at): (&usize, &Vec2)| self.point(*p).filter(|q| q.dist(*at) <= STILL).map(|_| *p);
+                pts.iter().zip(&spline.points).map(still).collect()
+            }
+            _ => vec![None; spline.points.len()],
+        };
+        let last = kept.len().saturating_sub(1);
+        let (moved, left, held, stays) = if at_end { (last, b, 0, a) } else { (0, a, last, b) };
+        for (at, p) in [(held, Some(stays)), (moved, onto)] {
+            if let Some(k) = kept.get_mut(at) {
+                *k = p;
+            }
+        }
+        let spline = if curve.reversed {
+            kept.reverse();
+            spline.reversed()
+        } else {
+            spline
+        };
+        // The curves the end was tangent to or had the curvature of, by constraint.
+        let met: Vec<(String, usize)> = self
+            .constraints
+            .iter()
+            .filter_map(|c| match c.kind {
+                ConstraintKind::Tangent { a, b } | ConstraintKind::Smooth { a, b } if a == ci || b == ci => {
+                    let other = if a == ci { b } else { a };
+                    self.smooth_ends(ci, other).filter(|(own, _)| *own == left).map(|_| (c.id.clone(), other))
+                }
+                _ => None,
+            })
+            .collect();
+        let made = self.add_spline_through(spline, &kept)?;
+        let apart: Vec<String> =
+            met.into_iter().filter(|(_, other)| self.smooth_ends(made, *other).is_none()).map(|(constraint, _)| constraint).collect();
+        self.constraints.retain(|c| !apart.contains(&c.id));
+        let (made, mut gone) = self.take_place(ci, made)?;
+        gone.extend(apart);
+        Ok((made, gone))
+    }
+
+    /// A new control point spline whose control points are the sketch's points `kept` where one is
+    /// given, and new points elsewhere; one that ends where it starts ends on its first point.
+    fn add_spline_through(&mut self, spline: RebuiltSpline, kept: &[Option<usize>]) -> Result<usize> {
+        let RebuiltSpline { points, degree, nurbs, periodic } = spline;
+        let last = points.len().saturating_sub(1);
+        let shut = !periodic && points.first() == points.last();
+        let mut pts: Vec<usize> = Vec::with_capacity(points.len());
+        for (i, at) in points.iter().enumerate() {
+            let shared = pts.first().copied().filter(|_| i == last && shut);
+            pts.push(match kept.get(i).copied().flatten().or(shared) {
+                Some(p) => p,
+                None => self.add_point(*at, None)?,
+            });
+        }
+        self.add_curve(CurveKind::Spline { pts, control: true, degree, periodic, nurbs, handles: Vec::new() }, None)
+    }
+
+    /// The shape of curve `made`, the sketch's last, put in the place of curve `ci`, which keeps
+    /// its id and its construction mark. The points only the old shape used go with the
+    /// constraints on them, and so do the constraints a spline cannot hold.
+    fn take_place(&mut self, ci: usize, made: usize) -> Result<(usize, Vec<String>)> {
+        let curve = self.curves.get(ci).ok_or_else(|| SketchError::Unknown(format!("curve {ci}")))?;
+        let (id, old) = (curve.id.clone(), curve.kind.point_ids());
         // The new curve's shape goes into the old one's place, so what names the curve still does.
         let kind = self.curves.pop().map(|c| c.kind).ok_or_else(|| SketchError::Unknown(format!("curve {made}")))?;
         let before: Vec<String> = self.constraints.iter().map(|c| c.id.clone()).collect();

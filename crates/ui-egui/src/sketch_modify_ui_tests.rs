@@ -16,6 +16,7 @@ use solidcraft_kernel::api::Vec3;
 use crate::dialogs::{Kind, apply_commands};
 use crate::scenario::Harness;
 use crate::selection::{AXES, CURVES, POINTS, SelInput};
+use crate::sketch_curve_ui::{self, AlignCurve, RebuildCurve};
 use crate::sketch_modify_ui::{Mod, commands};
 
 #[test]
@@ -2776,4 +2777,95 @@ fn shift_down_over_group_rows_selects_the_members_of_every_group_in_the_range() 
     h.step(&json!({"key":"ArrowUp"})).unwrap();
     h.frames(3);
     assert_eq!(curves(&h), ["g1"], "a plain key selects the one group's members");
+}
+
+fn pick_curves(h: &mut Harness, ids: &[&str]) {
+    let d = h.app.dialog.as_mut().unwrap();
+    for (input, id) in d.inputs.iter_mut().zip(ids) {
+        input.items = vec![Sel::SketchCurve { id: (*id).into(), sketch: None }];
+    }
+}
+
+/// Rebuild Curve on a half circle of radius 10 by 6 control points: the window sends what its rows
+/// say, and OK puts a cubic of 6 points in the arc's place, under the arc's id. Its ends are the
+/// arc's, (10, 0) and (-10, 0).
+#[test]
+fn rebuild_curve_makes_the_picked_arc_a_spline_of_the_points_asked_for() {
+    let mut h = Harness::new();
+    h.app.run("sketch.create", json!({"plane": "XY"})).unwrap();
+    let arc = h.app.run("sketch.arc.three_point", json!({"start": [10, 0], "through": [0, 10], "end": [-10, 0]})).unwrap()["created"]["curves"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    h.settle();
+    h.step(&json!({"start": "sketch.spline.rebuild"})).unwrap();
+    let d = h.app.dialog.as_ref().expect("Rebuild Curve opens a window");
+    assert!(matches!(&d.kind, Kind::SketchModify(Mod::Rebuild(o)) if *o == RebuildCurve::default()), "{:?}", d.kind);
+    // Without a curve the window says what to pick.
+    let nothing = commands(&h.app, &Mod::Rebuild(RebuildCurve::default()), &sketch_curve_ui::rebuild_inputs(), &serde_json::Map::new());
+    assert!(nothing.is_err_and(|e| e.contains("curve")));
+    pick_curves(&mut h, &[&arc]);
+    let asked = RebuildCurve { method: 1, points: 6, ..RebuildCurve::default() };
+    h.app.dialog.as_mut().unwrap().kind = Kind::SketchModify(Mod::Rebuild(asked.clone()));
+    let inputs = h.app.dialog.as_ref().unwrap().inputs.clone();
+    let out = commands(&h.app, &Mod::Rebuild(asked), &inputs, &serde_json::Map::new()).unwrap();
+    assert_eq!(out, [("sketch.spline.rebuild".to_string(), json!({"curve": arc, "degree": 3, "keep_directions": true, "copy": false, "points": 6}))]);
+    let by_tolerance = commands(&h.app, &Mod::Rebuild(RebuildCurve::default()), &inputs, &serde_json::Map::new()).unwrap();
+    assert_eq!((by_tolerance[0].1.get("points"), &by_tolerance[0].1["tolerance"]), (None, &json!(0.01)));
+    let too_fine = RebuildCurve { tolerance: "0".into(), ..RebuildCurve::default() };
+    assert!(commands(&h.app, &Mod::Rebuild(too_fine), &inputs, &serde_json::Map::new()).is_err());
+    h.frames(2);
+    h.step(&json!({"key": "Enter"})).unwrap();
+    h.settle();
+    assert!(h.app.dialog.is_none(), "Enter applies and closes the window");
+    let sid = h.app.session.active_sketch.unwrap();
+    let st = h.app.session.model.state();
+    let sk = &st.sketch(sid).unwrap().sketch;
+    let [curve] = sk.curves.as_slice() else { panic!("{:?}", sk.curves) };
+    assert_eq!(curve.id, arc);
+    let (a, b) = curve.kind.ends().unwrap();
+    let mut ends = [sk.point(a).unwrap(), sk.point(b).unwrap()];
+    ends.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert!(ends[0].dist(cad_values::Vec2::new(-10.0, 0.0)) < 1e-9 && ends[1].dist(cad_values::Vec2::new(10.0, 0.0)) < 1e-9, "{ends:?}");
+    assert_eq!(sk.points.iter().filter(|p| p.pos.len() > 1e-9).count(), 6, "the spline's control points");
+}
+
+/// Align Curve: a line from (20, 5) to (40, 5), its start nearest the target, is carried on from
+/// the end (10, 0) of a line along y = 0 at G1. Its start is then at (10, 0) and shared, and its
+/// second control point is still at y = 0, on the target's own line. The target is as it was.
+#[test]
+fn align_curve_moves_the_nearest_end_onto_the_target() {
+    let mut h = Harness::new();
+    h.app.run("sketch.create", json!({"plane": "XY"})).unwrap();
+    h.app.run("sketch.line", json!({"points": [[0, 0], [10, 0]], "ids": ["target"], "infer": false})).unwrap();
+    h.app.run("sketch.line", json!({"points": [[20, 5], [40, 5]], "ids": ["moved"], "infer": false})).unwrap();
+    h.settle();
+    h.step(&json!({"start": "sketch.spline.align"})).unwrap();
+    assert!(matches!(h.app.dialog.as_ref().unwrap().kind, Kind::SketchModify(Mod::Align(_))));
+    pick_curves(&mut h, &["moved", "target"]);
+    let asked = AlignCurve { order: solidcraft_kernel::Continuity::G1, ..AlignCurve::default() };
+    h.app.dialog.as_mut().unwrap().kind = Kind::SketchModify(Mod::Align(asked.clone()));
+    let inputs = h.app.dialog.as_ref().unwrap().inputs.clone();
+    let out = commands(&h.app, &Mod::Align(asked), &inputs, &serde_json::Map::new()).unwrap();
+    assert_eq!(out, [("sketch.spline.align".to_string(), json!({"curve": "moved", "target": "target", "order": "g1"}))]);
+    let all = AlignCurve { order: solidcraft_kernel::Continuity::G3, end: 2, at: 3, leave: 2 };
+    let out = commands(&h.app, &Mod::Align(all), &inputs, &serde_json::Map::new()).unwrap();
+    assert_eq!(out[0].1, json!({"curve": "moved", "target": "target", "order": "g3", "end": "end", "at": "nearest", "leave": "against"}));
+    let one = commands(&h.app, &Mod::Align(AlignCurve::default()), &inputs[..1], &serde_json::Map::new());
+    assert!(one.is_err_and(|e| e.contains("target")));
+    h.frames(2);
+    h.step(&json!({"key": "Enter"})).unwrap();
+    h.settle();
+    assert!(h.app.dialog.is_none(), "Enter applies and closes the window: {:?}", h.app.status);
+    let sid = h.app.session.active_sketch.unwrap();
+    let st = h.app.session.model.state();
+    let sk = &st.sketch(sid).unwrap().sketch;
+    let ends = |id: &str| sk.curves.iter().find(|c| c.id == id).and_then(|c| c.kind.ends()).unwrap();
+    let (moved, target) = (ends("moved"), ends("target"));
+    assert_eq!(moved.0, target.1, "the two share the point");
+    assert!(sk.point(moved.0).unwrap().dist(cad_values::Vec2::new(10.0, 0.0)) < 1e-9);
+    assert!(sk.point(moved.1).unwrap().dist(cad_values::Vec2::new(40.0, 5.0)) < 1e-9, "the far end stays");
+    let points = sk.curves.iter().find(|c| c.id == "moved").unwrap().kind.point_ids();
+    let next = sk.point(points[1]).unwrap();
+    assert!(next.x > 10.0 && next.y.abs() < 1e-9, "{next:?}");
 }

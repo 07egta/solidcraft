@@ -1,13 +1,13 @@
 //! solidcore's control nets ([`ControlNets`]): `solidcore_ops::surface_cvs::face_surface_net` on
 //! the body's record, its answer copied into the interface's types; and the net edits
-//! (`surface_cvs::edit_faces`), the record they make taken back as a body whose faces and edges
+//! (`surface_cvs::fit_faces`), the record they make taken back as a body whose faces and edges
 //! are the input's, each in its place.
 
 use solidcore_ops::continuity::ContinuityTolerances as OpsTolerances;
 use solidcore_ops::surface_cvs::{
     CreaseRun as OpsRun, Direction, EdgeKind, EditLimits as OpsLimits, EditRefusal, EditReport, FaceFit, FaceNet as OpsNet, FieldLock as OpsLock,
     FieldLocks as OpsLocks, GapTrend as OpsTrend, KnotCheck as OpsKnots, KnotSkip as OpsSkip, NetCheck as OpsCheck, NetRefusal, NetShape as OpsShape,
-    RemovedKnot as OpsRemoved, edit_faces, face_edit_net, face_net_check, face_surface_net, field_face as ops_field_face, field_of_moves,
+    RemovedKnot as OpsRemoved, face_edit_net, face_net_check, face_surface_net, field_face as ops_field_face, field_of_moves, fit_faces,
     offset_field,
 };
 use solidcraft_kernel_api::nets::{

@@ -1703,6 +1703,8 @@ fn compute_outcome(s: &Session, cmds: &[(String, Value)], colors: Colors) -> Wor
                 | "sketch.pattern.circular"
                 | "sketch.offset"
                 | "sketch.point.divide"
+                | crate::sketch_curve_ui::REBUILD
+                | crate::sketch_curve_ui::ALIGN
                 | "sketch.fillet"
                 | "sketch.chamfer.equal_distance"
                 | "sketch.chamfer.two_distance"
@@ -1910,7 +1912,14 @@ fn plates(after: &ModelState, report: Option<&Value>) -> Vec<(String, Arc<Mesh>)
 }
 
 /// The commands whose preview reply a dialog reports on ([`Built::report`]).
-const REPORTS: &[&str] = &["solid.tab_slot", "frame.end_plate.inspect", "solid.living_hinge", crate::dialogs_rebuild_surface::COMMAND];
+const REPORTS: &[&str] = &[
+    "solid.tab_slot",
+    "frame.end_plate.inspect",
+    "solid.living_hinge",
+    crate::dialogs_rebuild_surface::COMMAND,
+    crate::sketch_curve_ui::REBUILD,
+    crate::sketch_curve_ui::ALIGN,
+];
 
 /// The reply a dialog reports on. An Endplate Connector's inspect reply also carries the ends
 /// its feature command (the first) left out.

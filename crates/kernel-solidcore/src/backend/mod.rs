@@ -48,6 +48,7 @@ pub use query::QueryForm;
 use crate::body::Body;
 use crate::{KernelError, Result};
 
+pub(crate) use nets::body_in_place;
 #[cfg(feature = "backend-occt")]
 pub(crate) use occt::Occt;
 

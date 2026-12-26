@@ -13,7 +13,7 @@ use solidcraft_geom::prelude::*;
 use solidcraft_kernel_api::align::{AlignSpan, SeamJump, SidePick, SurfaceAlign, SurfaceAligned};
 use solidcraft_kernel_api::nets::NetShape;
 
-use super::{Patch, chain_distance, chain_mid, chain_polyline, face_near};
+use super::{Patch, chain_distance, chain_mid, chain_polyline};
 use crate::backend::body_in_place;
 use crate::body::{Body, ops_stopped};
 use crate::bridge::{self, Continuity};
@@ -44,8 +44,9 @@ fn shape(s: OpsShape) -> NetShape {
     NetShape { degree: s.degree, count: s.count }
 }
 
-fn aligned(m: FaceMatched) -> SurfaceAligned {
+fn aligned(face: usize, m: FaceMatched) -> SurfaceAligned {
     SurfaceAligned {
+        face,
         before: seam_jump(m.before),
         after: seam_jump(m.after),
         holds: m.holds,
@@ -135,7 +136,8 @@ fn read_on(target: &Body, e: usize, not: Option<usize>, leave: Option<Vec3>) -> 
             best = Some((score, f));
         }
     }
-    best.map(|(_, f)| f).ok_or_else(|| KernelError::Invalid("align: the picked edge has no face besides the one to move: pick an edge of another face".into()))
+    best.map(|(_, f)| f)
+        .ok_or_else(|| KernelError::Invalid("align: the picked edge has no face besides the one to move: pick an edge of another face".into()))
 }
 
 /// The side of a face of `body` that `side` picks moved onto the edges of `target` picked by
@@ -153,7 +155,7 @@ fn read_on(target: &Body, e: usize, not: Option<usize>, leave: Option<Vec3>) -> 
 /// that would have to change); [`KernelError::Stopped`] for cancelled work.
 pub fn align_surface(
     body: &Body,
-    side: &SidePick<'_>,
+    side: &SidePick,
     target: Option<&Body>,
     edges: &[Vec3],
     how: &SurfaceAlign,
@@ -166,7 +168,10 @@ pub fn align_surface(
     let chain = bridge::chain(onto, edges)?;
     let line = chain_polyline(onto.record(), &chain)?;
     chain_mid(&line)?;
-    let face = face_near(r, side.faces, body.size() * 0.05 + 1e-6)?;
+    let face = side.face;
+    if face >= r.faces.len() {
+        return Err(KernelError::Invalid(format!("align: the body has no face {face}")));
+    }
     let edge = moved_edge(r, face, side.edge, &line)?;
     let leave = leaves(r, face, edge);
     let not = target.is_none().then_some(face);
@@ -176,10 +181,8 @@ pub fn align_surface(
     if how.both {
         return both(body, own, target, &chain, not, leave, &ask);
     }
-    let run = chain
-        .iter()
-        .map(|&(e, forward)| Ok(RunEdge { edge: e, face: read_on(onto, e, not, leave)?, forward }))
-        .collect::<Result<Vec<RunEdge>>>()?;
+    let run =
+        chain.iter().map(|&(e, forward)| Ok(RunEdge { edge: e, face: read_on(onto, e, not, leave)?, forward })).collect::<Result<Vec<RunEdge>>>()?;
     if how.span == AlignSpan::Whole && bridge::chain_closes(onto, &chain) {
         return Err(KernelError::Invalid(
             "align: the picked edges close on themselves, so they have no two ends for the side to run between: align to the part beside it".into(),
@@ -192,7 +195,7 @@ pub fn align_surface(
     };
     let made = crate::guard("align", || Ok(crate::watch::under_stop(|| match_face(own, onto.record(), &run, span, &ask))))?;
     let (record, report) = made.map_err(refused)?;
-    Ok((body_in_place(body, &[face], &record, "align")?, None, vec![aligned(report)]))
+    Ok((body_in_place(body, &[face], &record, "align")?, None, vec![aligned(face, report)]))
 }
 
 /// The two faces on either side both moved ([`align_surface`]).
@@ -212,7 +215,7 @@ fn both(
     let other = FaceSide { body: onto.record(), face: read_on(onto, edge, not, leave)?, edge };
     let made = crate::guard("align", || Ok(crate::watch::under_stop(|| match_faces(own, other, ask))))?;
     let (record, second, reports) = made.map_err(refused)?;
-    let reports = reports.into_iter().map(aligned).collect();
+    let reports = [own.face, other.face].into_iter().zip(reports).map(|(face, m)| aligned(face, m)).collect();
     match (second, target) {
         (Some(second), Some(target)) => {
             Ok((body_in_place(body, &[own.face], &record, "align")?, Some(body_in_place(target, &[other.face], &second, "align")?), reports))

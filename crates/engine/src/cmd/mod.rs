@@ -457,6 +457,7 @@ pub(crate) use sketch::point_arg_form;
 mod canvas_sketch;
 mod canvas_svg;
 mod sketch_3d;
+mod sketch_align;
 mod sketch_canvas;
 pub mod sketch_clipboard;
 mod sketch_constraints;
@@ -957,6 +958,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(sketch_modify::COMMANDS.iter());
     v.extend(sketch_project::COMMANDS.iter());
     v.extend(sketch_rebuild::COMMANDS.iter());
+    v.extend(sketch_align::COMMANDS.iter());
     v.extend(sketch_helix::COMMANDS.iter());
     v.extend(sketch_links::COMMANDS.iter());
     v.extend(features::COMMANDS.iter());

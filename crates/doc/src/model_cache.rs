@@ -854,6 +854,10 @@ impl Writer {
         if !st.net_edits.is_empty() {
             r["net_edits"] = serde_json::to_value(&st.net_edits).ok()?;
         }
+        // Likewise each match that moved its faces' own control points: how they met before.
+        if !st.aligns.is_empty() {
+            r["aligns"] = serde_json::to_value(&st.aligns).ok()?;
+        }
         // The in-place Moves so far, which carry later copies of earlier features (#32379). Kept
         // only when a copier reads them: a copier added later changes the Move's fingerprint, so
         // the Move is evaluated again and makes its record then.
@@ -1489,6 +1493,17 @@ impl SavedModel {
                         let map: BTreeMap<u64, solidcraft_kernel::nets::NetEdited> = decode(v).map_err(invalid)?;
                         if map.len() > MAX_ITEMS || map.values().any(|r| r.faces.len() > MAX_ITEMS || r.edges.len() > MAX_ITEMS) {
                             return Err(bad("saved model: rebuild reports"));
+                        }
+                        map
+                    }
+                    None => BTreeMap::new(),
+                },
+                // Older saved models have none: no release moved a face's own control points.
+                aligns: match s.get("aligns") {
+                    Some(v) => {
+                        let map: BTreeMap<u64, Vec<crate::AlignedFace>> = decode(v).map_err(invalid)?;
+                        if map.len() > MAX_ITEMS || map.values().any(|r| r.len() > MAX_ITEMS) {
+                            return Err(bad("saved model: match reports"));
                         }
                         map
                     }

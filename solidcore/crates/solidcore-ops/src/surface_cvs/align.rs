@@ -23,12 +23,15 @@ use solidcore::nurbs::srf_match::{
     boundary_curve, match_both, match_rim, MatchOrder, MatchRows, MatchedRim, SideMove,
 };
 use solidcore::query::edge_rim::{EdgePiece, EdgeRim};
+use solidcore::surface::side::BoxSide;
 use solidcore::topology::edge;
 use solidcore::topology::face::p2::{surface, upward_faceuse};
 use solidcore::SolidError;
 use solidcore_record::brep::Brep;
 
-use super::{face_sheet, kernel_surface, sheet_sided_loop, splice, untrimmed, Edit, NetShape};
+use super::{
+    face_sheet, first_side, kernel_surface, sheet_sided_loop, splice, untrimmed, Edit, NetShape,
+};
 use crate::body::Body;
 use crate::continuity::runs_forward;
 use crate::error::status;
@@ -110,6 +113,8 @@ pub struct FaceMatched {
 struct Read {
     surface: NurbSurface,
     side: Boundary,
+    /// The side the sheet's loop starts on, which its moved sheet starts on too.
+    first: Option<BoxSide>,
 }
 
 /// The surface of `at`'s face as an untrimmed spline and the side of it its edge runs along.
@@ -125,13 +130,18 @@ fn read(at: FaceSide<'_>) -> Result<Read> {
         .find(|(u, _)| usize::try_from(u.edge).is_ok_and(|e| e == at.edge))
         .map(|(_, side)| *side)
         .ok_or(Error::Argument)?;
+    let first = first_side(&sheet)?;
     let ((u, v), net) = untrimmed(&sheet)?;
     let surface = kernel_surface(u, v, net)?;
     let boundary = boundary_curve(&surface, side).map_err(status)?;
     if boundary.is_closed_tol(at.body.tolerance) {
         return Err(Error::Unsupported("a face closed along the edge"));
     }
-    Ok(Read { surface, side })
+    Ok(Read {
+        surface,
+        side,
+        first,
+    })
 }
 
 /// The seam asked for, for a body of tolerance `tolerance` and a side `size` long.
@@ -164,7 +174,7 @@ pub fn match_face(
     let within = within(ask, at.body.tolerance, &boundary)?;
     let (body, order) = Body::from_record(target, true)?;
     let made = read_body(CALL, &body, |k, b| {
-        let mut pieces = Vec::with_capacity(edges.len());
+        let mut read = Vec::with_capacity(edges.len());
         for asked in edges {
             let (Ok(e), Ok(f)) = (
                 crate::order::edge(&order, asked.edge),
@@ -181,21 +191,28 @@ pub fn match_face(
             let Some(with) = with else {
                 return Ok(Err(Error::Argument));
             };
-            let (Some(curve), Some(surface)) = (edge::curve(b, e)?, surface(b, f)?) else {
+            // the copy that carries the edge's tolerance, which the run's length is measured to
+            let (Some(curve), Some(surface)) = (edge::evaluation_curve(b, e)?, surface(b, f)?)
+            else {
                 return Ok(Err(Error::Argument));
             };
             let i = edge::interval(b, e)?;
-            pieces.push(EdgePiece {
-                curve,
-                ends: if asked.forward {
-                    [i.min(), i.max()]
-                } else {
-                    [i.max(), i.min()]
-                },
-                surface,
-                face_on_left: Some(with == asked.forward),
-            });
+            let ends = if asked.forward {
+                [i.min(), i.max()]
+            } else {
+                [i.max(), i.min()]
+            };
+            read.push((curve, ends, surface, with == asked.forward));
         }
+        let pieces = read
+            .iter()
+            .map(|(curve, ends, surface, left)| EdgePiece {
+                curve,
+                ends: *ends,
+                surface,
+                face_on_left: Some(*left),
+            })
+            .collect();
         let part = match span {
             Span::Part(part) => Some(part),
             Span::Whole | Span::Beside => None,
@@ -294,7 +311,7 @@ fn report(
 /// corners.
 fn edit(at: FaceSide<'_>, own: &Read, made: &MatchedRim) -> Result<Edit> {
     let surface = BSplineSurface::from_gw_nurb(&made.surface);
-    let moved = record(run(CALL, |k| sheet_starting(k, surface, None)))?;
+    let moved = record(run(CALL, |k| sheet_starting(k, surface, own.first)))?;
     let face = at.body.faces.get(at.face).ok_or(Error::Argument)?;
     let [new_face] = moved.faces.as_slice() else {
         return Err(Error::Argument);

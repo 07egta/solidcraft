@@ -1,20 +1,26 @@
 //! `surface.match`: rebuild a surface body's face so that one of its boundaries takes the place of
 //! a picked edge chain of another body, repeating that body's shape along the seam up to a
-//! requested continuity, while the boundary opposite it keeps its place. The body keeps its name:
-//! a match is a modify, like Trim, Extend and Fair.
+//! requested continuity, while the boundary opposite it keeps its place; or, with
+//! `method: "move_points"`, keep the face's own surface and move its control points beside that
+//! boundary (Align). The body keeps its name: a match is a modify, like Trim, Extend and Fair.
 
 use serde_json::Value;
-use solidcraft_doc::{BodyName, FacePick, FeatureKind, Position};
+use solidcraft_doc::{AlignedFace, BodyName, FacePick, FeatureKind, MatchAlign, Position};
+use solidcraft_kernel::api::align::SeamJump;
+use solidcraft_kernel::api::nets::NetShape;
 use solidcraft_kernel::{Construction, Continuity};
 
 use super::CommandSpec;
 use super::features::add_feature;
 use super::surface::pick_on_body;
 use crate::params::{bad, str_, vec3};
-use crate::schema::features::FeatureResult;
-use crate::schema::surface_match::MatchSurfaceParams;
+use crate::schema::control_net::Uv;
+use crate::schema::surface_match::{
+    BOTH, METHOD, MatchMethod, MatchNet, MatchResult, MatchSeam, MatchSurfaceParams, MatchedFace, ROWS, SIDE, SPAN, match_method, match_rows,
+    match_span,
+};
 use crate::schema::{TypedContract, output_schema_for};
-use crate::{Result, Session};
+use crate::{EngineError, Result, Session};
 
 const CONTRACT: TypedContract<MatchSurfaceParams> = TypedContract::new();
 
@@ -24,9 +30,9 @@ pub static COMMANDS: &[CommandSpec] = &[
         .at("SURFACE", "MODIFY")
         .icon("continuity")
         .contract(&CONTRACT)
-        .output(output_schema_for::<FeatureResult>)
+        .output(output_schema_for::<MatchResult>)
         .params(
-            "body: surface name (the body whose face is rebuilt); faces?: [[x,y,z]] (points on that face, default: the body's first); target: body name (the body the seam must meet); edges: [[x,y,z]] (points on one edge chain of the target: the rebuilt boundary takes its place); order?: g1|g2|g3 (default g2: position and tangent plane, the curvature too, or how that curvature changes along the seam). The far boundary stays where it was, the face's holes, and notches cut into the two sides rebuilt between the ends, are cut again where they were (one that no longer fits is refused), and the body keeps its name",
+            "body: surface name (the body whose face is rebuilt); faces?: [[x,y,z]] (points on that face, default: the body's first); target: body name (the body the seam must meet); edges: [[x,y,z]] (points on one edge chain of the target: the rebuilt boundary takes its place); order?: g1|g2|g3 (default g2: position and tangent plane, the curvature too, or how that curvature changes along the seam). The far boundary stays where it was, the face's holes, and notches cut into the two sides rebuilt between the ends, are cut again where they were (one that no longer fits is refused), and the body keeps its name. method?: rebuild (default, as above) | move_points: align the face by its own control points, the only ones that move being those beside the seam; order? is then g0|g1|g2|g3, target may be the same body (an edge of another of its faces), and these apply: side?: [x,y,z] on the edge of the face that moves (default: the one nearest the target's edges); rows?: 1…8 rows of control points that may move (default: the order's number and one; more spread the change); span?: whole (default: the target's edges end to end) | beside (the part beside the moved edge) | [from, to] (shares 0…1 of their length); both?: bool (the target's face moves too and they meet half way; one target edge). A face whose control points cannot be moved so (trimmed inside its sides, closed along the seam) is refused with the reason. With move_points the reply adds matched: [{body, face, before and after {gap_mm, angle_deg, curvature_per_mm, curvature_change_per_mm2}, holds, net_before, net_after {degree, count}, moved_mm per row, folds}]",
         ),
 ];
 
@@ -52,21 +58,26 @@ fn match_surface(s: &mut Session, p: &Value) -> Result<Value> {
     if edges.is_empty() || edges.len() > 10_000 {
         return Err(bad(cmd, "`edges` must list 1 to 10000 points on the target's edge chain"));
     }
-    let order = match p.get("order") {
-        None => Continuity::G2,
-        Some(v) => crate::params::continuity(cmd, Some(v), "`order`", Construction::Match)?,
+    let method = match_method(p.get("method")).ok_or_else(|| bad(cmd, METHOD))?;
+    let order = match (p.get("order"), method) {
+        (None, _) => Continuity::G2,
+        (Some(v), MatchMethod::MovePoints) if v.as_str().and_then(Continuity::parse) == Some(Continuity::G0) => Continuity::G0,
+        (Some(v), _) => crate::params::continuity(cmd, Some(v), "`order`", Construction::Match)?,
     };
+    let mut align = moved_points(p, cmd, method)?;
     // The target is met as it is modelled in the body's frame, so the picks are taken there only
     // where the two are shown as one.
     let at_body = pick_on_body(s, &body, cmd)?;
     if let Some(m) = at_body
         && pick_on_body(s, &target, cmd)? == at_body
     {
-        for point in faces.iter_mut().chain(&mut edges) {
+        let side = align.as_mut().and_then(|a| a.side.as_mut()).map(|p| &mut p.0);
+        for point in faces.iter_mut().chain(&mut edges).chain(side) {
             *point = solidcraft_doc::apply_point(&m, *point);
         }
     }
-    add_feature(
+    let aligned = align.is_some();
+    let mut out = add_feature(
         s,
         p,
         FeatureKind::SurfaceMatch {
@@ -75,8 +86,59 @@ fn match_surface(s: &mut Session, p: &Value) -> Result<Value> {
             target: BodyName::from(target),
             edges: edges.into_iter().map(Position).collect(),
             order,
+            align,
         },
-    )
+    )?;
+    if aligned
+        && let Some(id) = out.get("feature").and_then(Value::as_u64)
+        && let Some(result) = s.model.result(id)
+        && let Some(o) = out.as_object_mut()
+    {
+        let faces: Vec<MatchedFace> = result.state.aligned_faces(id).iter().map(matched).collect();
+        o.insert("matched".into(), serde_json::to_value(faces).map_err(|e| EngineError::Other(e.to_string()))?);
+    }
+    Ok(out)
+}
+
+/// How `p` asks for the face's own control points to be moved; `None` for a face built again,
+/// which takes none of those keys.
+fn moved_points(p: &Value, cmd: &str, method: MatchMethod) -> Result<Option<MatchAlign>> {
+    let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    if method == MatchMethod::Rebuild {
+        return match ["side", "rows", "span", "both"].into_iter().find(|k| given(k).is_some()) {
+            Some(k) => Err(bad(cmd, format!("`{k}` goes with `method`: \"move_points\""))),
+            None => Ok(None),
+        };
+    }
+    Ok(Some(MatchAlign {
+        side: given("side").map(|v| vec3(v).map(Position).ok_or_else(|| bad(cmd, SIDE))).transpose()?,
+        rows: match_rows(p.get("rows")).ok_or_else(|| bad(cmd, ROWS))?,
+        span: match_span(p.get("span")).ok_or_else(|| bad(cmd, SPAN))?,
+        both: given("both").map_or(Ok(false), |v| v.as_bool().ok_or_else(|| bad(cmd, BOTH)))?,
+    }))
+}
+
+/// A moved face for the reply.
+fn matched(f: &AlignedFace) -> MatchedFace {
+    let seam = |j: SeamJump| MatchSeam {
+        gap_mm: j.gap_mm,
+        angle_deg: j.angle_deg,
+        curvature_per_mm: Some(j.curvature).filter(|x| x.is_finite()),
+        curvature_change_per_mm2: Some(j.curvature_change).filter(|x| x.is_finite()),
+    };
+    let net = |n: NetShape| MatchNet { degree: Uv::from(n.degree), count: Uv::from(n.count) };
+    let a = &f.aligned;
+    MatchedFace {
+        body: f.body.to_string(),
+        face: a.face,
+        before: seam(a.before),
+        after: seam(a.after),
+        holds: a.holds,
+        net_before: net(a.net_before),
+        net_after: net(a.net_after),
+        moved_mm: a.moved_mm.clone(),
+        folds: a.folds,
+    }
 }
 
 #[cfg(test)]
@@ -280,5 +342,100 @@ mod tests {
         println!("#34302: matched {area} mm², {edges} kernel edges");
         assert!((area - 484.0).abs() < 1e-3, "area {area}");
         assert_eq!(edges, 8, "four sides, y = 0 in two pieces, and the notch's three");
+    }
+
+    #[cfg(feature = "solidcore")]
+    /// Moving control points: the flat sheet `A` (x 0..20) is matched by its edge x = 20 to the
+    /// sloping sheet `Tg`, whose edge is at x = 25 and which falls at 45°. By hand: the two edges
+    /// start 5 mm apart and their planes at 45°, so the reply's `before` is that, and the row of
+    /// control points on the edge moves 5 mm. After it, the seam holds the order asked for, read
+    /// back off the two bodies too. The far edge x = 0 keeps its points: the sheet still starts at
+    /// x = 0, and there it is still flat (z = 0). Undo and a cold reopen agree.
+    #[test]
+    fn surface_match_moves_only_the_control_points_by_the_seam() {
+        for (order, asked) in [("g0", Continuity::G0), ("g1", Continuity::G1), ("g2", Continuity::G2), ("g3", Continuity::G3)] {
+            let mut s = Session::default();
+            sheet_and_slope(&mut s, false);
+            let r =
+                run(&mut s, "surface.match", json!({"body": "A", "target": "Tg", "edges": [[25, 10, 0]], "order": order, "method": "move_points"}));
+            assert!(r["warning"].is_null(), "{r}");
+            let m = r["matched"][0].clone();
+            assert_eq!((&m["body"], &m["holds"]), (&json!("A"), &json!(true)), "{r}");
+            let number = |v: &Value| v.as_f64().unwrap_or(f64::NAN);
+            assert!((number(&m["before"]["gap_mm"]) - 5.0).abs() < 1e-6, "{m}");
+            assert!((number(&m["before"]["angle_deg"]) - 45.0).abs() < 1e-6, "{m}");
+            assert!((number(&m["moved_mm"][0]) - 5.0).abs() < 1e-6, "{m}");
+            assert!(number(&m["after"]["gap_mm"]) < 1e-5, "{m}");
+            assert!(asked < Continuity::G1 || number(&m["after"]["angle_deg"]) < 1e-3, "{m}");
+            // both are flat along the seam's tangent, and the target is flat across it
+            assert!(asked < Continuity::G2 || number(&m["after"]["curvature_per_mm"]) < 1e-5, "{m}");
+            let read = |s: &Session| {
+                let st = s.world_state().unwrap();
+                let (a, t) = (st.body("A").unwrap().body.clone(), st.body("Tg").unwrap().body.clone());
+                let (gap, deg, _) = solidcraft_kernel::seam_continuity(&a, &t, &[Vec3::new(25.0, 10.0, 0.0)]).unwrap();
+                (gap, deg, a.exact_bounds().unwrap().min.x)
+            };
+            let (gap, deg, from) = read(&s);
+            assert!(gap < 1e-5, "{order}: {gap:e} mm");
+            assert!(asked < Continuity::G1 || deg < 1e-3, "{order}: {deg}°");
+            assert!(from.abs() < 1e-6, "{order}: the far edge moved to x = {from}");
+            let cold = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
+            assert_eq!(read(&cold), (gap, deg, from), "{order}: a reopened design matches the same");
+            run(&mut s, "edit.undo", json!({}));
+            assert!((read(&s).0 - 5.0).abs() < 1e-6, "{order}: undo restores the sheet");
+        }
+    }
+
+    #[cfg(feature = "solidcore")]
+    /// With `both`, the two edges 5 mm apart meet half way, at x = 22.5. At g0 only the row on
+    /// each edge moves, so the flat 20 × 20 sheet becomes 22.5 × 20 and stays flat: 450 mm².
+    #[test]
+    fn surface_match_moves_both_faces_half_way() {
+        let mut s = Session::default();
+        sheet_and_slope(&mut s, false);
+        let r = run(
+            &mut s,
+            "surface.match",
+            json!({"body": "A", "target": "Tg", "edges": [[25, 10, 0]], "order": "g0", "method": "move_points", "both": true}),
+        );
+        let moved: Vec<&Value> = r["matched"].as_array().unwrap().iter().map(|m| &m["body"]).collect();
+        assert_eq!(moved, ["A", "Tg"], "{r}");
+        for m in r["matched"].as_array().unwrap() {
+            assert!((m["moved_mm"][0].as_f64().unwrap() - 2.5).abs() < 1e-6, "{r}");
+        }
+        assert!((area_and_edges(&mut s).0 - 450.0).abs() < 1e-3, "{:?}", area_and_edges(&mut s));
+        let st = s.world_state().unwrap();
+        assert!((st.body("Tg").unwrap().body.exact_bounds().unwrap().min.x - 22.5).abs() < 1e-6);
+    }
+
+    #[cfg(feature = "solidcore")]
+    /// What moving control points refuses, each with its reason, and the design as it was: a sheet
+    /// trimmed inside its sides, numbers out of range, and the method's own keys without it.
+    #[test]
+    fn surface_match_by_control_points_says_what_it_refuses() {
+        let mut s = Session::default();
+        sheet_and_slope(&mut s, true);
+        let before = s.doc.to_json();
+        let ask = |more: Value| {
+            let mut p = json!({"body": "A", "target": "Tg", "edges": [[25, 10, 0]], "method": "move_points"});
+            for (k, v) in more.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+            p
+        };
+        for (p, why) in [
+            (ask(json!({})), "trimmed"),
+            (ask(json!({"rows": 0})), "rows"),
+            (ask(json!({"rows": 9})), "rows"),
+            (ask(json!({"span": [0.8, 0.2]})), "span"),
+            (ask(json!({"span": "half"})), "span"),
+            (ask(json!({"side": 3})), "side"),
+            (ask(json!({"method": "rebuild", "both": true})), "move_points"),
+            (ask(json!({"method": "snap"})), "method"),
+        ] {
+            let e = s.execute("surface.match", &p).err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(e.contains(why), "{p}: {e}");
+            assert_eq!(s.doc.to_json(), before, "{p}");
+        }
     }
 }

@@ -525,6 +525,28 @@ local segment. Preview does not change the design; OK creates one editable timel
 The plane follows later path edits. Curved paths use their sampled polyline; absolute distance,
 reference-object placement and multi-curve chains are not yet available in this dialog.
 
+## Rebuilding and matching surfaces
+
+**Rebuild Surface** (Surface › Edit) gives faces a new, evenly spaced net of control points. Use it to
+simplify an imported or much edited surface, or to turn a flat or round face into one you can shape.
+
+1. Select the faces, all on one body, and start **Rebuild Surface**. Trimmed faces work too.
+2. Choose the **degree** along U and V. 3 suits most faces.
+3. Set the **tolerance**: the farthest any point of a face may move. With **Automatic spans** on, the
+   command uses the fewest spans it finds that stay within it. Turn it off to type the spans yourself.
+4. Press OK. A rebuild that can't be shown to stay within the tolerance is refused.
+
+**Match Surface** (Surface › Edit) makes a face meet another one at G0 (position), G1 (tangent), G2
+(curvature) or G3 (change of curvature). Its **Method** has two choices:
+
+- **Rebuild the face** makes the face again near the target edges.
+- **Move control points** keeps the face's own control points and moves only the rows near its edge,
+  as little as they need to, so the far side of the face stays as it is. **Spread the change** moves
+  more rows for a gentler change, and **Move both faces** lets the two meet halfway.
+
+With **Move control points** the face must be untrimmed. When its body is a solid, a match that would
+leave the body open is refused.
+
 ## Splitting a body with a surface
 
 **Split Body** (Model › Modify, or Surface › Edit) can cut a body with an open surface body of any

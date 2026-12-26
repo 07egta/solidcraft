@@ -1407,6 +1407,11 @@ fn splice_judged(
             }
         }
     }
+    // an edge turned over meets its two vertices the other way round, and the record lists
+    // vertices as its edges meet them
+    if moved_edges.iter().any(|&(_, turned, _)| turned) {
+        vertices_in_order(&mut out)?;
+    }
     // each rebuilt neighbour's box around its new loops, the kernel's
     let neighbours: Vec<usize> = refit
         .iter()
@@ -1432,6 +1437,41 @@ fn splice_judged(
     let (after, order) = Body::from_record(&out, true)?;
     stays_solid(was_solid, &after)?;
     Ok((out, after, order))
+}
+
+/// `b` with its vertices listed in the record's canonical order: as its edges meet them, start
+/// then end, then its vertex loops, then its vertex shells.
+fn vertices_in_order(b: &mut Brep) -> Result<()> {
+    let mut place: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut listed = Vec::with_capacity(b.vertices.len());
+    {
+        let was = &b.vertices;
+        let mut meet = |v: &mut u32| -> Result<()> {
+            let next = u32::try_from(listed.len()).map_err(|_| Error::Argument)?;
+            let at = *place.entry(*v).or_insert(next);
+            if at == next {
+                let vertex = usize::try_from(*v).ok().and_then(|v| was.get(v));
+                listed.push(vertex.ok_or(Error::Argument)?.clone());
+            }
+            *v = at;
+            Ok(())
+        };
+        for v in b.edges.iter_mut().flat_map(|e| &mut e.vertices) {
+            meet(v)?;
+        }
+        for l in b.faces.iter_mut().flat_map(|f| &mut f.loops) {
+            if let Loop::Vertex { vertex } = l {
+                meet(vertex)?;
+            }
+        }
+        for shell in &mut b.shells {
+            if let Shell::Vertex { vertex } = shell {
+                meet(vertex)?;
+            }
+        }
+    }
+    b.vertices = listed;
+    Ok(())
 }
 
 /// Refuses `out` where `body` was a closed solid facing out and `out` is not one

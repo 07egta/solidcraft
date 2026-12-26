@@ -11,9 +11,12 @@ pub(crate) use cad_values::Vec3;
 use serde_json::{Map, Value, json};
 use solidcraft_engine::Sel;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
-use solidcraft_engine::doc::{AxisRef, Direction, ExtendTo, FaceAt, FeatureKind, Mat, PlaneRef, Position, ProfileSel, RuledCorners, RuledMode};
+use solidcraft_engine::doc::{
+    AxisRef, Direction, ExtendTo, FaceAt, FeatureKind, Mat, MatchSpan, PlaneRef, Position, ProfileSel, RuledCorners, RuledMode,
+};
 use solidcraft_engine::geom::prelude::*;
 use solidcraft_engine::kernel::{Builds as _, Construction, Continuity};
+use solidcraft_engine::schema::surface_match::MAX_ROWS;
 use solidcraft_ui_intent::continuity::{self, Levels};
 
 use crate::SolveApp;
@@ -81,9 +84,28 @@ crate::dialog_descriptor::dialog_descriptors! {
             tolerance: String = String::new() => tolerance.to_string(),
         } => json!({"strength": strength, "iterations": iterations, "keep_edges": keep_edges});
         Match("surface.match", "ui.match_surface_title", [("Surface or face", BODIES | FACES, true), ("Target", BODIES | FACES, false), ("Target edges", EDGES, true)],
-            FeatureKind::SurfaceMatch { order, .. }) {
+            FeatureKind::SurfaceMatch { order, align, .. }) {
             order: Continuity = Continuity::G2 => *order,
-        } => json!({"order": order.as_str()});
+            method: usize = 0 => usize::from(align.is_some()),
+            rows: u32 = 0 => align.as_ref().and_then(|a| a.rows).unwrap_or(0),
+            span: MatchSpan = MatchSpan::Whole => align.as_ref().map_or(MatchSpan::Whole, |a| a.span),
+            both: bool = false => align.as_ref().is_some_and(|a| a.both),
+        } => {
+            let mut p = json!({"order": order.as_str()});
+            if *method == MATCH_MOVE_POINTS {
+                p["method"] = json!("move_points");
+                if *rows > 0 {
+                    p["rows"] = json!((*rows).max(least_rows(*order)));
+                }
+                match span {
+                    _ if *both => p["both"] = json!(true),
+                    MatchSpan::Whole => {}
+                    MatchSpan::Beside => p["span"] = json!("beside"),
+                    MatchSpan::Part(part) => p["span"] = json!(part),
+                }
+            }
+            p
+        };
         Morph("surface.morph", "ui.morph_surface_title", [("Surface or faces", BODIES | FACES, true), ("ui.morph_base_surface", BODIES | FACES, false), ("ui.morph_target_surface", BODIES | FACES, false)],
             FeatureKind::SurfaceMorph { map_mode, scale, tolerance, flip_u, flip_v, swap_uv, keep_original, .. }) {
             map_mode: usize = 0 => usize::from(matches!(map_mode, solidcraft_engine::doc::MorphMapMode::Translate)),
@@ -531,6 +553,76 @@ fn extend_mode_index(mode: solidcraft_engine::doc::ExtendMode, angle: Option<&st
     }
 }
 
+/// Match Surface's methods, in the order of its Method row.
+const MATCH_METHODS: [&str; 2] = ["ui.match_method_rebuild", "ui.match_method_points"];
+/// The index of moving the face's own control points in [`MATCH_METHODS`].
+const MATCH_MOVE_POINTS: usize = 1;
+/// The input for the edge that moves, there while the control points do.
+const MATCH_SIDE: &str = "ui.match_side";
+
+/// The fewest rows of control points that reach `order`.
+fn least_rows(order: Continuity) -> u32 {
+    u32::try_from(order.order()).unwrap_or(0).saturating_add(1)
+}
+
+/// Match Surface's rows. Moving control points shows how far the change reaches, how much of the
+/// target the edge runs along and whether both faces move, and takes the edge that moves.
+fn match_rows(
+    host: &mut impl ToolBody,
+    k: (&mut Continuity, &mut usize, &mut u32, &mut MatchSpan, &mut bool),
+    inputs: &mut Vec<SelInput>,
+    active: &mut usize,
+) {
+    let (order, method, rows, span, both) = k;
+    let method_row =
+        Field::choice("match_method", "ui.match_method", method, &MATCH_METHODS).with_help(tr!("ui.match_method_tip")).reveals(&[MATCH_SIDE]);
+    render(host, [method_row]);
+    let points = *method == MATCH_MOVE_POINTS;
+    let was = *active;
+    crate::dialogs::set_object_accepting(inputs, active, MATCH_SIDE, EDGES, points);
+    if points {
+        // The edge has a default, so the pick being made goes on.
+        *active = was;
+    }
+    let mut orders = Construction::Match.offered();
+    if points {
+        orders.insert(0, Continuity::G0);
+    } else {
+        *order = (*order).max(Continuity::G1);
+    }
+    continuity_row(host, "Continuity", "match_order", order, &orders);
+    if !points {
+        return;
+    }
+    let least = least_rows(*order);
+    let mut spread = *rows > 0;
+    render(host, [Field::toggle("match_spread", "ui.match_spread", &mut spread).with_help(tr!("ui.match_spread_tip"))]);
+    if spread {
+        *rows = if *rows == 0 { least + 2 } else { *rows }.clamp(least, MAX_ROWS);
+        render(host, [Field::numeric("match_rows", Numeric::Unsigned("ui.match_rows", rows, least..=MAX_ROWS, 1.0, ""))]);
+    } else {
+        *rows = 0;
+    }
+    render(host, [Field::toggle("match_both", "ui.match_both", both).with_help(tr!("ui.match_both_tip"))]);
+    if !*both {
+        // A part set by a command stays until a choice here takes its place.
+        let kept = matches!(span, MatchSpan::Part(_));
+        let mut at = match span {
+            MatchSpan::Whole => 0,
+            MatchSpan::Beside => 1,
+            MatchSpan::Part(_) => 2,
+        };
+        let choices = ["ui.match_span_whole", "ui.match_span_beside", "ui.match_span_part"];
+        let shown = if kept { &choices[..] } else { &choices[..2] };
+        render(host, [Field::choice("match_span", "ui.match_span", &mut at, shown).with_help(tr!("ui.match_span_tip"))]);
+        match at {
+            0 => *span = MatchSpan::Whole,
+            1 => *span = MatchSpan::Beside,
+            _ => {}
+        }
+    }
+}
+
 /// Extend's pick input for what the edges go up to: Extrude's To Object label, taking what
 /// `surface.extend`'s `up_to` takes.
 const EXTEND_TO: &str = "To Object";
@@ -681,9 +773,7 @@ pub(crate) fn rows(
             enter |= render(host, [Field::expr("tolerance", "Tolerance", tolerance, solidcraft_ui_text::tr_label("ui.fair_tolerance_default"))]);
             render(host, [Field::section("fair_options", "Options", true, vec![Field::toggle("keep_edges", "ui.fair_keep_edges", keep_edges)])]);
         }
-        Surf::Match { order } => {
-            continuity_row(host, "Continuity", "match_order", order, &Construction::Match.offered());
-        }
+        Surf::Match { order, method, rows, span, both } => match_rows(host, (order, method, rows, span, both), inputs, active),
         Surf::Fillet { radius, trim, extend } => {
             enter |= render(host, [Field::positive("radius", "Radius", radius, "")]);
             enter |= fillet_trim_rows(host, trim, extend);
@@ -1647,7 +1737,7 @@ pub fn commands(app: &SolveApp, k: &Surf, inputs: &[SelInput], extra: &Map<Strin
             let cmd = if matches!(k, Surf::Fillet { .. }) { "surface.fillet" } else { "surface.chamfer" };
             (cmd, json!({"a": a, "b": b}))
         }
-        Surf::Match { .. } => {
+        Surf::Match { method, .. } => {
             let (body, faces) = body_and_faces(items(inputs, 0))?;
             if items(inputs, 1).len() != 1 {
                 return Err("select the target body first".into());
@@ -1657,7 +1747,17 @@ pub fn commands(app: &SolveApp, k: &Surf, inputs: &[SelInput], extra: &Map<Strin
             if edge_body != target {
                 return Err("pick edges of the target body".into());
             }
-            ("surface.match", json!({"body": body, "faces": faces, "target": target, "edges": edges}))
+            let mut p = json!({"body": body, "faces": faces, "target": target, "edges": edges});
+            if *method == MATCH_MOVE_POINTS
+                && let Some(side) = inputs.iter().find(|i| i.label == MATCH_SIDE).filter(|i| !i.items.is_empty())
+            {
+                let (on, at) = body_and_edges(&side.items)?;
+                if on != body {
+                    return Err("pick the edge that moves on the face to match".into());
+                }
+                p["side"] = json!(at.first());
+            }
+            ("surface.match", p)
         }
         Surf::Morph { scale, tolerance, .. } => {
             let (body, faces) = body_and_faces(items(inputs, 0))?;
@@ -2277,9 +2377,19 @@ pub fn for_feature(app: &SolveApp, kind: &FeatureKind, frame: &Mat, face_names: 
                 faces.iter().map(|p| crate::dialogs::face_sel_on(s, Some(body.as_ref()), p.0)).collect::<Option<Vec<_>>>()?
             };
             let mut fill = vec![source];
-            if let FeatureKind::SurfaceMatch { target, edges, .. } = kind {
+            if let FeatureKind::SurfaceMatch { target, edges, align, .. } = kind {
                 fill.push(vec![Sel::Body { name: target.to_string() }]);
                 fill.push(edges.iter().map(|p| crate::dialogs::edge_sel_on(s, Some(target.as_ref()), p.0)).collect::<Option<Vec<_>>>()?);
+                if let Some(align) = align {
+                    let k = Surf::simple_restore(kind)?;
+                    let mut ins = inputs(&k);
+                    crate::dialogs::set_object_accepting(&mut ins, &mut 0, MATCH_SIDE, EDGES, true);
+                    fill.push(align.side.iter().map(|p| crate::dialogs::edge_sel_on(s, Some(body.as_ref()), p.0)).collect::<Option<Vec<_>>>()?);
+                    for (inp, items) in ins.iter_mut().zip(fill) {
+                        inp.items = items;
+                    }
+                    return Some((Kind::Surface(k), ins, Map::new()));
+                }
             }
             (Surf::simple_restore(kind)?, fill)
         }
@@ -2637,17 +2747,20 @@ mod tests {
         h.app.home.open = false;
         h.call("ui.start", json!({"command": "surface.match"}));
         h.frames(3);
-        if let Some(crate::dialogs::Dialog { kind: Kind::Surface(Surf::Match { order }), .. }) = h.app.dialog.as_mut() {
+        if let Some(crate::dialogs::Dialog { kind: Kind::Surface(Surf::Match { order, .. }), .. }) = h.app.dialog.as_mut() {
             *order = Continuity::G4;
         }
         h.frames(3);
         assert!(h.widget("Smooth curvature change (G4)").is_some(), "the saved level shows");
-        assert!(matches!(h.app.dialog.as_ref().unwrap().kind, Kind::Surface(Surf::Match { order: Continuity::G4 })), "and is kept");
+        assert!(matches!(h.app.dialog.as_ref().unwrap().kind, Kind::Surface(Surf::Match { order: Continuity::G4, .. })), "and is kept");
         h.step(&json!({"click": {"handle": "dialog:Continuity"}})).unwrap();
         h.frames(2);
         h.step(&json!({"click": {"handle": "dialog:Continuity:Curvature (G2)"}})).unwrap();
         h.frames(2);
-        assert!(matches!(h.app.dialog.as_ref().unwrap().kind, Kind::Surface(Surf::Match { order: Continuity::G2 })), "an offered level is chosen");
+        assert!(
+            matches!(h.app.dialog.as_ref().unwrap().kind, Kind::Surface(Surf::Match { order: Continuity::G2, .. })),
+            "an offered level is chosen"
+        );
     }
 
     /// A row that asks the kernel for its levels keeps a saved level outside them shown: Match

@@ -1258,8 +1258,10 @@ fn adopt_dialog(app: &mut SolveApp, mut prepared: solidcraft_engine::ComputedCom
         let rebuilt = matches!(d.kind, Kind::Surface(crate::dialogs_surface::Surf::Rebuild(_)))
             .then(|| crate::dialogs_rebuild_surface::status(app, &reply))
             .flatten();
+        // How far a rebuilt curve is from the old one, how two aligned curves meet.
+        let curve = crate::sketch_curve_ui::status(&app.session.doc, &id, &reply);
         app.command_completed(&id, Ok(reply))?;
-        if let Some(why) = stop.or(offset).or(rebuilt) {
+        if let Some(why) = stop.or(offset).or(rebuilt).or(curve) {
             app.set_status(why, false);
         }
     }

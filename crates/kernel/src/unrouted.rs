@@ -8,6 +8,7 @@
 
 #![allow(clippy::wildcard_imports)]
 
+use solidcraft_kernel_api::align::{SidePick, SurfaceAlign, SurfaceAligned};
 use solidcraft_kernel_api::{Loop2, Mesh, OpKind, Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_kernel_solidcore::history::History;
 use solidcraft_kernel_solidcore::*;
@@ -354,6 +355,18 @@ pub fn match_surface(body: &Body, faces: &[Vec3], target: &Body, target_pick: &[
     let _ = which(OpKind::OffsetFaces);
     crate::result_versions::mark_family(crate::result_versions::Family::Split);
     solidcraft_kernel_solidcore::match_surface(body, faces, target, target_pick, order)
+}
+
+/// [`solidcraft_kernel_solidcore::align_surface`], marking the OffsetFaces operation's family used.
+pub fn align_surface(
+    body: &Body,
+    side: &SidePick,
+    target: Option<&Body>,
+    edges: &[Vec3],
+    how: &SurfaceAlign,
+) -> Result<(Body, Option<Body>, Vec<SurfaceAligned>)> {
+    let _ = which(OpKind::OffsetFaces);
+    solidcraft_kernel_solidcore::align_surface(body, side, target, edges, how)
 }
 
 /// [`solidcraft_kernel_solidcore::thicken_opposite_sides`], marking the Thicken operation's family used.

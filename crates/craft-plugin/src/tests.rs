@@ -2822,3 +2822,28 @@ fn panel_icons_collect_svg_paths_and_allow_up_to_package_path_limit() {
         ]
     );
 }
+
+#[test]
+fn stored_panel_data_replaces_the_names_it_gives_and_keeps_the_rest() {
+    let layout: ui::Layout = serde_json::from_value(json!({"root": 0, "nodes": [{"widget": {"text": "Jobs"}}]})).unwrap();
+    let mut data = ui::PanelData::default();
+    let datum = |path: &str| ui::Datum { path: path.into(), value: ui::UiValue::Flag(true) };
+    data.set_data(&[datum("/jobs/0/id"), datum("/jobs/1/id"), datum("/other")]).unwrap();
+    let stored = json!({"jobs": [{"id": "a", "size": 2.5, "count": 3}], "on": false});
+    data.adopt_stored(&layout, stored.as_object().unwrap()).unwrap();
+    data.merge_frame();
+    let paths: Vec<_> = data.values().keys().map(String::as_str).collect();
+    assert_eq!(paths, ["/jobs/0/count", "/jobs/0/id", "/jobs/0/size", "/on", "/other"]);
+    assert_eq!(data.get("/jobs/0/size"), Some(&ui::UiValue::Number(2.5)));
+    assert_eq!(data.get("/jobs/0/count"), Some(&ui::UiValue::Integer(3)));
+
+    let before = data.clone();
+    let mut deep = json!(1);
+    for _ in 0..20 {
+        deep = json!([deep]);
+    }
+    for bad in [json!({"jobs": deep}), json!({"": 1}), json!({"jobs": "x".repeat(ui::MAX_PANEL_BYTES + 1)})] {
+        assert!(data.adopt_stored(&layout, bad.as_object().unwrap()).is_err());
+        assert_eq!(data, before);
+    }
+}

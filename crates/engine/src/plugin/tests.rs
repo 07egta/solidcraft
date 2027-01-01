@@ -998,6 +998,31 @@ fn panel_updates_are_namespaced_transactional_and_merged_once_per_frame() {
 }
 
 #[test]
+fn panel_data_kept_in_the_design_follows_undo_and_redo() {
+    let mut s = panel_host().session;
+    let caller = storage::StorageCaller { id: "sample".into(), name: "Sample".into(), version: "0.1.0".into(), data_format: 1 };
+    let store = |s: &mut Session, name: &str| {
+        s.plugin_state.storage_caller = Some(caller.clone());
+        let panels = json!({"jobs": {"jobs": [{"id": "op1", "name": name}]}, "nobody": {"x": 1}});
+        s.execute("storage.set", &json!({"document": {"solidcraft_panels": panels}})).unwrap();
+        s.plugin_state.storage_caller = None;
+    };
+    let shown = |s: &mut Session| {
+        s.merge_plugin_panel_data();
+        s.plugin_panels()[0].data.get("/jobs/0/name").cloned()
+    };
+    let text = |name: &str| Some(ui::UiValue::Text(name.into()));
+    store(&mut s, "Pocket");
+    assert_eq!(shown(&mut s), text("Pocket"));
+    store(&mut s, "Drill");
+    assert_eq!(shown(&mut s), text("Drill"));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(shown(&mut s), text("Pocket"));
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(shown(&mut s), text("Drill"));
+}
+
+#[test]
 fn panel_namespace_survives_design_replacement_within_a_component_transaction() {
     let mut host = panel_host();
     host.groups.insert("file".into());

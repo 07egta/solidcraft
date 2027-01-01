@@ -3657,3 +3657,31 @@ fn previous_control_interface_without_usage_still_loads_and_runs() {
     run(&mut app, &manifest(), &bytes, "make", &json!({})).unwrap();
     assert_eq!((app.value, app.commits), (2, 1));
 }
+
+#[test]
+fn a_described_empty_state_stands_for_the_manifests_controls_and_nothing_else() {
+    let described = |layout: serde_json::Value| {
+        let mut manifest = panel_manifest();
+        let ui = manifest.runtime.as_mut().unwrap().ui.as_mut().unwrap();
+        ui.ui_version = 2;
+        ui.panels[0].layout = serde_json::from_value(json!({"root": 0, "nodes": [{"widget": layout}]})).unwrap();
+        let (package, version) = API.split_once('@').unwrap();
+        // Canonical widget tag 12 is an empty state; its text is four bytes of the fixture's own.
+        let words: String = [12u32, 4010, 4].into_iter().flat_map(u32::to_le_bytes).map(|b| format!("\\{b:02x}")).collect();
+        let source = include_str!("../ui_fixture.wat")
+            .replace("__PACKAGE__", package)
+            .replace("__VERSION__", version)
+            .replace("__COMMAND__", "app.write")
+            .replace("__COMMAND_LEN__", "9")
+            .replace("__ARGS__", "{}")
+            .replace("__ARGS_LEN__", "2")
+            .replace("(data (i32.const 3000) \"\\01", "(data (i32.const 3000) \"\\02")
+            .replacen("    (@producers", &format!("    (data (i32.const 3300) \"{words}\")\n    (@producers"), 1);
+        let (_, described) = crate::describe_ui(App::default(), &manifest, &wat::parse_str(source).unwrap());
+        (described, manifest.runtime.unwrap().ui.unwrap())
+    };
+    let (found, approved) = described(json!({"controls": {"root": {"control": "button", "id": "go", "label": "Go", "on_press": "make"}}}));
+    assert_eq!(found.unwrap(), approved);
+    let (found, _) = described(json!({"text": "Jobs"}));
+    assert!(matches!(found, Err(HostError::InvalidManifest { field, .. }) if field == "runtime.ui"));
+}

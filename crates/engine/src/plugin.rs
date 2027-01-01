@@ -122,6 +122,8 @@ pub struct AppState {
     pub packages: BTreeMap<String, String>,
     /// Transient, host-drawn panel state. Never serialised into a design.
     pub panels: BTreeMap<String, PanelPackage>,
+    /// The stored document each plugin's panels last took their data from.
+    pub(crate) panel_documents: BTreeMap<String, solidcraft_doc::blob::Blob>,
     /// Namespace of the component currently updating panel data.
     pub ui_caller: Option<String>,
     pub grants: BTreeMap<String, Grants>,

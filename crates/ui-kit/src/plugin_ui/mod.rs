@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 mod controls;
 #[cfg(test)]
 mod generate;
+mod node_graph;
 #[cfg(test)]
 #[path = "plugin_ui_tests.rs"]
 mod tests;
@@ -25,11 +26,14 @@ pub const MAX_NODES: usize = 512;
 pub const MAX_DEPTH: usize = 16;
 pub const MAX_PROPS: usize = 32;
 pub const MAX_TEXT: usize = 4096;
+pub const MAX_DOCUMENT: usize = 1024 * 1024;
 
 /// What a prop holds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Text,
+    /// JSON as text: larger than [`MAX_TEXT`], and never shown as it is.
+    Document,
     Flag,
     Number,
     /// One of the listed values.
@@ -63,6 +67,9 @@ impl Prop {
     }
     pub const fn text(name: &'static str, doc: &'static str) -> Self {
         Self::new(name, Kind::Text, Fallback::Text(""), doc)
+    }
+    pub const fn document(name: &'static str, doc: &'static str) -> Self {
+        Self::new(name, Kind::Document, Fallback::Text(""), doc)
     }
     pub const fn flag(name: &'static str, doc: &'static str) -> Self {
         Self::new(name, Kind::Flag, Fallback::Flag(false), doc)
@@ -284,6 +291,7 @@ fn check_value(control: &Control, prop: &Prop, id: &str, value: &Value) -> Resul
     let bad = |expected| Refusal::BadValue { id: id.into(), prop: prop.name.into(), expected };
     match prop.kind {
         Kind::Text => value.as_str().filter(|text| printable(text)).map(|_| ()).ok_or(bad("text")),
+        Kind::Document => value.as_str().filter(|text| text.len() <= MAX_DOCUMENT).map(|_| ()).ok_or(bad("JSON text")),
         Kind::Flag => value.as_bool().map(|_| ()).ok_or(bad("true or false")),
         Kind::Number => value.as_f64().filter(|number| number.is_finite()).map(|_| ()).ok_or(bad("a number")),
         Kind::Choice(values) => {
@@ -348,6 +356,14 @@ impl<'a> Node<'a> {
                 Some(Fallback::Text(text)) => text.into(),
                 _ => String::new(),
             },
+        }
+    }
+
+    /// A document prop's JSON text; empty when it is missing or too long.
+    pub fn document(&self, name: &str, out: &Out<'_>) -> String {
+        match self.value(name, out) {
+            Some(Value::String(text)) if text.len() <= MAX_DOCUMENT => text,
+            _ => String::new(),
         }
     }
 

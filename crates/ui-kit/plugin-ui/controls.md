@@ -58,3 +58,15 @@ A number picked on a track, in a labelled row. Sends the value when let go. Sinc
 | `max` | number | `1.0` | The highest value. |
 | `step` | number | `0.0` | The step between values; 0 for any value. |
 | `on_change` | entry | none | The entry run with the new value, once per change the user makes. |
+
+## `graph`
+
+Cards joined by wires on a canvas that pans and zooms. Sends one edit as JSON text for each thing the user does. Since version 2.
+
+| Prop | Kind | Default | |
+|---|---|---|---|
+| `graph` | JSON text, bindable | required | `{"nodes": [{id, title, x, y, role, note, inputs, outputs}], "wires": [{from, to}]}`; a wire end is `[card, port]`. |
+| `palette` | JSON text, bindable | `""` | `[{id, label, words}]`: what the search box adds. Empty hides the box. |
+| `search_hint` | text, bindable | `""` | The search box's hint. |
+| `empty` | text, bindable | `""` | What an empty graph says. |
+| `on_change` | entry | none | The entry run with the new value, once per change the user makes. |

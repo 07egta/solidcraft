@@ -127,6 +127,24 @@ pub static CONTROLS: &[Control] = &[
             }
         },
     },
+    Control {
+        name: "graph",
+        since: 2,
+        summary: "Cards joined by wires on a canvas that pans and zooms. Sends one edit as JSON text for each thing the user does.",
+        children: false,
+        props: &[
+            Prop::document(
+                "graph",
+                "`{\"nodes\": [{id, title, x, y, role, note, inputs, outputs}], \"wires\": [{from, to}]}`; a wire end is `[card, port]`.",
+            )
+            .required(),
+            Prop::document("palette", "`[{id, label, words}]`: what the search box adds. Empty hides the box."),
+            Prop::text("search_hint", "The search box's hint."),
+            Prop::text("empty", "What an empty graph says."),
+        ],
+        events: &[Event::CHANGE],
+        draw: super::node_graph::draw,
+    },
 ];
 
 fn number(value: f64) -> Value {

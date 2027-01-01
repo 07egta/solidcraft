@@ -160,7 +160,7 @@ fn bounds(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
 }
 
 fn wire_shape(from: Pos2, to: Pos2, stroke: Stroke) -> Shape {
-    let reach = ((to.x - from.x).abs() * 0.5).clamp(30.0, 160.0);
+    let reach = (Rect::from_two_pos(from, to).width() * 0.5).clamp(30.0, 160.0);
     let points = [from, from + vec2(reach, 0.0), to - vec2(reach, 0.0), to];
     egui::epaint::CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, stroke).into()
 }
@@ -326,16 +326,18 @@ fn cards(ui: &mut Ui, graph: &Graph, view: &mut View, handle: &str, edits: &mut 
         let (from, others) = if output { (outputs.get(&fixed), &inputs) } else { (inputs.get(&fixed), &outputs) };
         let near = others
             .iter()
-            .filter(|(port, at)| port[0] != fixed[0] && at.distance(pointer) <= REACH * 1.6)
-            .min_by(|a, b| a.1.distance(pointer).total_cmp(&b.1.distance(pointer)));
-        let end = near.map_or(pointer, |(_, at)| *at);
+            .filter(|(port, _)| port[0] != fixed[0])
+            .map(|(port, at)| (port, *at, Rect::from_pos(*at).distance_to_pos(pointer)))
+            .filter(|(_, _, away)| *away <= REACH * 1.6)
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        let end = near.map_or(pointer, |(_, at, _)| at);
         if let Some(from) = from {
             let (a, b) = if output { (*from, end) } else { (end, *from) };
             ui.painter().add(wire_shape(a, b, Stroke::new(2.5, t.accent)));
         }
         if !ui.input(|input| input.pointer.primary_down()) {
             view.wire = None;
-            if let Some((other, _)) = near {
+            if let Some((other, ..)) = near {
                 let (from, to) = if output { (&fixed, other) } else { (other, &fixed) };
                 edits.push(json!({"connect": {"from": from, "to": to}}));
             }

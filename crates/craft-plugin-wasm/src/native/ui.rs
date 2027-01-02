@@ -226,6 +226,13 @@ fn validate(mut value: model::Declarations, runtime: &craft_plugin::RuntimeManif
             if let Some(declared) = approved.panel(&panel.id) {
                 panel.initially_visible = declared.initially_visible;
                 panel.default_height = declared.default_height;
+                // Nor have they a `controls` case: a component describes one as an empty state, and the
+                // approved tree from the manifest takes its place.
+                for (node, approved) in panel.layout.nodes.iter_mut().zip(&declared.layout.nodes) {
+                    if matches!(node.widget, model::Widget::EmptyState(_)) && matches!(approved.widget, model::Widget::Controls(_)) {
+                        node.widget = approved.widget.clone();
+                    }
+                }
             }
         }
     }

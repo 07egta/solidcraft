@@ -148,6 +148,82 @@
       "description": "A command entry the plugin's manifest declares.",
       "type": "string"
     },
+    "graph": {
+      "$comment": "Since plugin UI version 2.",
+      "additionalProperties": false,
+      "description": "Cards joined by wires on a canvas that pans and zooms. Sends one edit as JSON text for each thing the user does.",
+      "properties": {
+        "control": {
+          "const": "graph"
+        },
+        "empty": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/bind"
+            }
+          ],
+          "default": "",
+          "description": "What an empty graph says."
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "maxLength": 1048576,
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/bind"
+            }
+          ],
+          "description": "`{\"nodes\": [{id, title, x, y, role, note, inputs, outputs}], \"wires\": [{from, to}]}`; a wire end is `[card, port]`."
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "on_change": {
+          "$ref": "#/$defs/entry",
+          "description": "The entry run with the new value, once per change the user makes."
+        },
+        "palette": {
+          "anyOf": [
+            {
+              "maxLength": 1048576,
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/bind"
+            }
+          ],
+          "default": "",
+          "description": "`[{id, label, words}]`: what the search box adds. Empty hides the box."
+        },
+        "search_hint": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/bind"
+            }
+          ],
+          "default": "",
+          "description": "The search box's hint."
+        }
+      },
+      "required": [
+        "control",
+        "id",
+        "graph"
+      ],
+      "type": "object"
+    },
     "id": {
       "description": "Unique in the panel: lowercase letters, digits and dashes.",
       "pattern": "^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$",
@@ -237,6 +313,9 @@
         },
         {
           "$ref": "#/$defs/slider"
+        },
+        {
+          "$ref": "#/$defs/graph"
         }
       ]
     },

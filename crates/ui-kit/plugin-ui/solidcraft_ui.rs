@@ -215,6 +215,43 @@ impl Slider {
     }
 }
 
+/// Cards joined by wires on a canvas that pans and zooms. Sends one edit as JSON text for each thing the user does.
+pub struct Graph(Map<String, Value>);
+
+impl Graph {
+    pub fn new(id: &str) -> Self {
+        Self(node("graph", id))
+    }
+    /// `{"nodes": [{id, title, x, y, role, note, inputs, outputs}], "wires": [{from, to}]}`; a wire end is `[card, port]`.
+    pub fn graph(mut self, value: impl PropValue) -> Self {
+        self.0.insert("graph".into(), value.into_value());
+        self
+    }
+    /// `[{id, label, words}]`: what the search box adds. Empty hides the box.
+    pub fn palette(mut self, value: impl PropValue) -> Self {
+        self.0.insert("palette".into(), value.into_value());
+        self
+    }
+    /// The search box's hint.
+    pub fn search_hint(mut self, value: impl PropValue) -> Self {
+        self.0.insert("search_hint".into(), value.into_value());
+        self
+    }
+    /// What an empty graph says.
+    pub fn empty(mut self, value: impl PropValue) -> Self {
+        self.0.insert("empty".into(), value.into_value());
+        self
+    }
+    /// The entry run with the new value, once per change the user makes.
+    pub fn on_change(mut self, entry: &str) -> Self {
+        self.0.insert("on_change".into(), Value::from(entry));
+        self
+    }
+    pub fn into_json(self) -> Value {
+        Value::Object(self.0)
+    }
+}
+
 /// Build a panel tree: `panel! { column(id = "a") { label(id = "b", text = "Hi") } }`.
 /// Each node is `control(id = ..., prop = value, ...)`, followed by `{ children }` for containers.
 /// It gives the one root node as a `serde_json::Value`. Each sibling is one step of macro
@@ -245,6 +282,7 @@ macro_rules! panel {
     (@leaf button, $id:expr, [$($prop:ident = $value:expr),*]) => { Button::new($id)$(.$prop($value))*.into_json() };
     (@leaf checkbox, $id:expr, [$($prop:ident = $value:expr),*]) => { Checkbox::new($id)$(.$prop($value))*.into_json() };
     (@leaf slider, $id:expr, [$($prop:ident = $value:expr),*]) => { Slider::new($id)$(.$prop($value))*.into_json() };
+    (@leaf graph, $id:expr, [$($prop:ident = $value:expr),*]) => { Graph::new($id)$(.$prop($value))*.into_json() };
     (@leaf $control:ident, $($rest:tt)*) => {
         compile_error!(concat!("`", stringify!($control), "` is not a plugin control, or it holds children"))
     };

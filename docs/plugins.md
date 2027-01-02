@@ -1695,6 +1695,11 @@ files refuse the manifest with a message naming the file. Each file is at most 2
 all distinct layout files together are at most 1 MiB, separate from plugin.json's 128 KiB cap.
 
 Panels are transient view state, cleared when a design closes or the plugin is disabled.
+A plugin with `storage@0.1` can have them follow the design instead: a member `solidcraft_panels` of
+its stored document holds each panel's data by panel id, nested as JSON, for example
+`{"solidcraft_panels": {"jobs": {"jobs": [{"id": "op1", "name": "Pocket"}]}}}` for `/jobs/0/id`. The
+host shows it when the design opens and again after an undo or a redo, without running the plugin.
+It replaces the paths under each name it gives (`/jobs` here) and leaves the panel's other data.
 The host remembers placement by plugin id, panel id and dock zones. Code and data updates keep
 that placement. Changing the allowed zones or initial zone opens a new section in a legal dock.
 Limits are eight panels per plugin, 512 widgets per layout, 1 MiB of data per panel and 100,000
@@ -1734,7 +1739,8 @@ controls, drawn by the same functions as the built-in panels. The design is in
 ```
 
 For now a `controls` layout is declared in `plugin.json` only: the WIT `ui` records have no
-`controls` case yet, so a component's `ui-provider.describe` can't return one. Each node has a
+`controls` case yet, so a component's `ui-provider.describe` returns an `empty-state` at that
+node's place and the host uses the manifest's tree. Each node has a
 `control` and an `id` that is unique in the panel. A prop is a flag, a number,
 text or `{"bind": "/path"}` into the panel's data. `on_press` and `on_change` name entries in
 `runtime.entries` (entry names use dashes, like `set-coolant`); the event's `path` is the node's id, and a change carries the new value. A tree
@@ -1742,6 +1748,28 @@ naming a control or prop the app doesn't have draws the "needs a newer SolidCraf
 Rust plugins can build the tree with the generated `panel!` macro in
 [crates/ui-kit/plugin-ui/solidcraft_ui.rs](../crates/ui-kit/plugin-ui/solidcraft_ui.rs). Up to 512 nodes and
 16 levels.
+
+#### A node graph
+
+`graph` draws cards joined by wires on a canvas that pans and zooms. The plugin owns the graph:
+it puts the graph as JSON text in the panel's data, and its `on_change` entry gets one edit as JSON
+text for each thing the user does. The picture changes when the plugin sends its new graph.
+
+```json
+{"control": "graph", "id": "canvas", "graph": {"bind": "/graph"}, "palette": {"bind": "/palette"},
+ "search_hint": "Search nodes", "on_change": "edit"}
+```
+
+- `graph`: `{"nodes": [...], "wires": [{"from": ["1", "out"], "to": ["2", "width"]}]}`. A node has
+  `id`, `title`, `x`, `y`, `inputs` and `outputs`, and may have `note` (a line under its ports) and
+  `role` (`dim`, `accent`, `ok`, `warn` or `danger`). A port has a `key` and a `label`; an input with
+  a `value` shows a number field until it is wired, within `min` and `max`, by `step`.
+- `palette`: `[{"id": "box", "label": "Box", "words": "cuboid"}]`, what the search box adds.
+- `search_hint` and `empty`: the search box's hint, and what a graph without nodes says.
+- Edits: `{"add": {"kind", "x", "y"}}`, `{"move": {"id", "x", "y"}}`, `{"delete": "2"}`,
+  `{"connect": {"from", "to"}}`, `{"disconnect": {"to"}}` and `{"set": {"id", "key", "value"}}`.
+
+Each text is at most 1 MiB, and a graph shows up to 2,000 nodes and 10,000 wires.
 
 ## Live screens on a face
 

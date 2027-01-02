@@ -2965,6 +2965,7 @@ impl Session {
                 *data = Default::default();
             }
         }
+        plugin_state.panel_documents.clear();
         plugin_state.ui_caller = None;
         let libraries = std::sync::Arc::clone(&self.libraries);
         let library_picks = std::sync::Arc::clone(&self.library_picks);

@@ -1,5 +1,9 @@
 //! Transient plugin panels, shared by the window, commands and headless callers.
 use super::*;
+use solidcraft_doc::plugin_data::DATA;
+
+/// The member of a plugin's stored document that holds its panels' data, by panel id.
+pub const STORED_PANELS: &str = "solidcraft_panels";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelPackage {
@@ -70,9 +74,37 @@ pub fn sync_panels(session: &mut Session) {
 impl Session {
     /// Adopt successful command updates once at the start of a UI frame.
     pub fn merge_plugin_panel_data(&mut self) {
+        self.adopt_stored_panel_data();
         for package in self.plugin_state.panels.values_mut() {
             for data in package.data.values_mut() {
                 data.merge_frame();
+            }
+        }
+    }
+    /// A plugin may keep what its panels show in its stored document, under [`STORED_PANELS`]. The
+    /// host shows that again when the document changes, so undo, redo and opening a design bring
+    /// the panels along without running the plugin.
+    fn adopt_stored_panel_data(&mut self) {
+        let state = &mut self.plugin_state;
+        for (id, package) in &mut state.panels {
+            let Some(stored) = self.doc.plugin_data.get(&format!("{id}/{DATA}")) else {
+                state.panel_documents.remove(id);
+                continue;
+            };
+            if state.panel_documents.get(id) == Some(stored) {
+                continue;
+            }
+            state.panel_documents.insert(id.clone(), stored.clone());
+            let Ok(Value::Object(document)) = serde_json::from_slice(stored) else { continue };
+            let Some(Value::Object(panels)) = document.get(STORED_PANELS) else { continue };
+            for (panel, stored) in panels {
+                if let Value::Object(stored) = stored
+                    && let Some(layout) = package.declarations.panel(panel).map(|panel| &panel.layout)
+                    && let Some(data) = package.data.get_mut(panel)
+                    && let Err(error) = data.adopt_stored(layout, stored)
+                {
+                    log::warn!("plugin {id}: stored data of panel {panel}: {error}");
+                }
             }
         }
     }

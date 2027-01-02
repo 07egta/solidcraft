@@ -21,6 +21,8 @@ pub const MAX_LAYOUT_FILE_BYTES: usize = 256 * 1024;
 pub const MAX_LAYOUT_FILES_BYTES: usize = 1024 * 1024;
 
 pub const MAX_ROWS: usize = 100_000;
+/// How deep the panel data a plugin keeps in a design may nest.
+pub const MAX_STORED_DEPTH: usize = 8;
 pub const MAX_CHART_SERIES: usize = 8;
 pub const MAX_CHART_POINTS: usize = 20_000;
 /// The longest a workspace's enter or exit hook may run.
@@ -391,6 +393,22 @@ fn check_bytes(value: &impl Serialize, name: &str) -> Result<()> {
     result.map_err(|error| HostError::InvalidInput { field: "ui".into(), reason: error.to_string() })
 }
 
+/// Every value in `value` as a datum under `path`; a list's items are its rows `0`, `1`…
+fn flatten(path: String, value: &Value, depth: usize, out: &mut Vec<Datum>) -> Result<()> {
+    if depth > MAX_STORED_DEPTH {
+        return Err(limit("ui.data: stored data at most 8 levels deep"));
+    }
+    let value = match value {
+        Value::Object(fields) => return fields.iter().try_for_each(|(key, value)| flatten(format!("{path}/{key}"), value, depth + 1, out)),
+        Value::Array(items) => return items.iter().enumerate().try_for_each(|(i, value)| flatten(format!("{path}/{i}"), value, depth + 1, out)),
+        Value::Null => UiValue::None,
+        Value::Bool(flag) => UiValue::Flag(*flag),
+        Value::Number(number) => number.as_i64().map_or_else(|| UiValue::Number(number.as_f64().unwrap_or_default()), UiValue::Integer),
+        Value::String(text) => UiValue::Text(text.clone()),
+    };
+    out.push(Datum { path, value });
+    Ok(())
+}
 fn check_path(path: &str) -> Result<()> {
     if path.len() > 1024 || !path.starts_with('/') || path.split('/').skip(1).any(|part| part.is_empty() || part.chars().any(char::is_control)) {
         return Err(HostError::InvalidInput {
@@ -826,6 +844,21 @@ impl PanelData {
     }
     pub fn clear_data(&mut self) {
         self.pending = Some(BTreeMap::new());
+    }
+    /// Take `stored`, the panel's data as the plugin keeps it in the design: `{"jobs": [...]}`
+    /// becomes every path under `/jobs`. What `stored` doesn't name stays. All or nothing.
+    pub fn adopt_stored(&mut self, layout: &Layout, stored: &serde_json::Map<String, Value>) -> Result<()> {
+        let mut candidate = self.clone();
+        let mut next = candidate.pending.take().unwrap_or_else(|| candidate.values.clone());
+        next.retain(|path, _| path.split('/').nth(1).is_none_or(|first| !stored.contains_key(first)));
+        candidate.pending = Some(next);
+        let mut updates = Vec::new();
+        for (key, value) in stored {
+            flatten(format!("/{key}"), value, 0, &mut updates)?;
+        }
+        candidate.set_data_for(layout, &updates)?;
+        *self = candidate;
+        Ok(())
     }
     pub fn merge_frame(&mut self) -> bool {
         if let Some(next) = self.pending.take() {
